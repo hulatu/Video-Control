@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         视频网页全屏 / 画中画
 // @namespace    https://github.com/hulatu/Video-Fullscreen
-// @version      2.1.0
+// @version      2.2.0
 // @description  按 Esc 一键网页全屏（优先触发 B站 / YouTube / 斗鱼 / 虎牙 / 腾讯视频 / 爱奇艺 的原生按钮，其余站点走 CSS 兜底），按 F2 无边框画中画；鼠标移到视频上会在右上角浮出两个按钮
 // @author       hulatu
 // @homepageURL  https://github.com/hulatu/Video-Fullscreen
@@ -58,7 +58,8 @@
     video: null,        // 最近一次鼠标停留的视频
     hideTimer: 0,
     hostWidth: 0,       // 缓存按钮条宽度，避免每次 mousemove 都读 offsetWidth（会强制重排）
-    fallback: false     // 是否处于 CSS 兜底全屏
+    fallback: false,    // 是否处于 CSS 兜底全屏
+    ownKey: null        // v2.2：上一次按下（非自动重复）的 Esc / F2 是否由脚本处理了
   };
 
   // 优先用鼠标停过的那个；它可能已经被 SPA 换页摘掉了，那就重新找
@@ -69,9 +70,55 @@
   /* ================================================================
      工具
      ================================================================ */
+  // v2.2：焦点在 Shadow DOM 里时，document.activeElement 只是外层宿主，要一层层钻进去
+  function deepActive() {
+    let a = document.activeElement;
+    while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;
+    return a;
+  }
+
+  // 「正在打字」：文本类 <input>、<textarea>、<select>、可编辑区域。
+  // v2.2：复选框 / 滑块 / 按钮类 <input> 不算 —— 点了播放器的音量滑块之后按 Esc 应该照常生效
+  const NON_TEXT_INPUT = /^(button|checkbox|radio|range|submit|reset|image|color|file)$/i;
   const isTyping = (el) => !!el && (
-    el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable
+    (el.tagName === 'INPUT' && !NON_TEXT_INPUT.test(el.type || '')) ||
+    el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable
   );
+
+  /* ---------------- v2.2：页面上开着的弹层 ----------------
+     Esc 的本职是「关掉最上面那一层」。登录框、设置菜单、分享面板开着时按 Esc，
+     用户要的是关它，不是让视频全屏 —— 以前这里一律抢走，连原生 <dialog> 都关不掉。 */
+  function shown(el) {
+    if (!el || !el.getClientRects().length) return false;
+    const cs = getComputedStyle(el);
+    return cs.visibility !== 'hidden' && cs.display !== 'none' && parseFloat(cs.opacity) > 0.05;
+  }
+
+  function anyShown(sel) {
+    try { return Array.from(document.querySelectorAll(sel)).some(shown); } catch (_) { return false; }
+  }
+
+  // 浏览器顶层（top layer）里的弹层：模态 <dialog> 与 popover，盖在一切之上，兜底全屏时也看得见
+  function topLayerOpen() {
+    let modal;
+    try { modal = document.querySelectorAll('dialog:modal'); } catch (_) { modal = document.querySelectorAll('dialog[open]'); }
+    if (Array.from(modal).some(shown)) return true;
+    return anyShown(':popover-open');
+  }
+
+  // 页面上有任何「Esc 应该先关它」的东西。
+  // ⚠️ role="dialog" / "menu" 只在**焦点在里面**时才算：很多站把 cookie 横幅也标成
+  //    role="dialog" 并一直挂着，只按「可见」判断的话，那些站上 Esc 就永远不生效了。
+  function overlayOpen() {
+    if (topLayerOpen()) return true;
+    if (anyShown('dialog[open], [aria-modal="true"], [role="alertdialog"]')) return true;
+    const a = deepActive();
+    if (a && a !== document.body && a.closest) {
+      if (a.getAttribute('aria-expanded') === 'true') return true;
+      if (a.closest('[role="dialog"], [role="menu"], [role="menubar"], [role="listbox"]')) return true;
+    }
+    return false;
+  }
 
   // 视频在视口里的可见面积（被裁掉的部分不算）
   function visibleArea(el) {
@@ -109,7 +156,10 @@
     if (!rule) return null;
     const btns = document.querySelectorAll(rule.webBtn);
     if (!btns.length) return null;
-    return Array.from(btns).find((b) => b.offsetWidth > 0 && b.offsetHeight > 0) || btns[0];
+    // v2.2：只认渲染出来的按钮（控制条自动隐藏用的是 opacity，仍然算渲染了）。
+    // 以前找不到可见的就退回 btns[0] —— 页面上藏着一个没显示的播放器时（比如首页的预览播放器），
+    // 没在看视频也会抢 Esc，与「页面上没有像样的视频就不接管」那条承诺矛盾。
+    return Array.from(btns).find((b) => b.getClientRects().length > 0) || null;
   }
 
   /* ================================================================
@@ -123,6 +173,7 @@
       left: 0 !important;
       width: 100vw !important;
       height: 100vh !important;
+      height: 100dvh !important;
       z-index: ${CFG.zIndex} !important;
       background: #000 !important;
       /* 全屏的往往就是 video 自己，不写这一条会按 fill 拉变形（16:9 塞进 16:10 会纵向拉伸） */
@@ -133,8 +184,14 @@
       width: 100% !important;
       height: 100% !important;
     }
+    /* v2.2：除了 transform，filter / contain / will-change / perspective 也会让祖先变成
+       position: fixed 的包含块，视频就被困在原来的格子里铺不满 */
     .mv-fallback-ancestor {
       transform: none !important;
+      filter: none !important;
+      contain: none !important;
+      will-change: auto !important;
+      perspective: none !important;
       z-index: ${CFG.zIndex - 1} !important;
     }
   `;
@@ -200,8 +257,8 @@
   root.innerHTML = `
     <style>${UI_CSS}</style>
     <div class="bar">
-      <button type="button" data-act="fs" title="网页全屏 / 退出（Esc）"><span class="ico">⛶</span>网页全屏</button>
-      <button type="button" data-act="pip" title="画中画 / 退出（F2）"><span class="ico">◱</span>画中画</button>
+      <button type="button" data-act="fs" title="网页全屏 / 退出（Esc）" aria-keyshortcuts="Escape"><span class="ico" aria-hidden="true">⛶</span>网页全屏</button>
+      <button type="button" data-act="pip" title="画中画 / 退出（F2）" aria-keyshortcuts="F2"><span class="ico" aria-hidden="true">◱</span>画中画</button>
     </div>
   `;
 
@@ -242,15 +299,18 @@
         white-space: nowrap;
       }
     </style>
-    <div class="t"></div>
+    <div class="t" role="status" aria-live="polite"></div>
   `;
 
   const toastText = tRoot.querySelector('.t');
   let toastTimer = 0;
 
+  // v2.2：提示是 role="status" 的播报区，读屏也能听到「已进入网页全屏」。
+  // 先清空、下一帧再写字 —— 同一段文字连着出现两次时，读屏也会再念一次
   function toast(msg) {
     mountUI();
-    toastText.textContent = msg;
+    toastText.textContent = '';
+    requestAnimationFrame(() => { toastText.textContent = msg; });
     toastHost.style.opacity = '1';
     toastHost.style.visibility = 'visible';
     toastHost.style.transform = 'translateX(-50%) translateY(0)';
@@ -324,6 +384,14 @@
 
   // 返回 true = 这次按键确实做了事（外部才 preventDefault）
   function doWebFullscreen() {
+    // v2.2：已经在兜底全屏里就先退出 —— 不管视频还在不在。
+    // 以前要先找到视频才退：SPA 换页把视频摘掉以后，Esc 找不到视频就放行，
+    // body 的滚动锁再也解不开，只能刷新页面
+    if (state.fallback) {
+      clearFallback();
+      toast('已退出网页全屏');
+      return true;
+    }
     const btn = nativeBtn();
     if (btn) {
       btn.click();
@@ -341,12 +409,19 @@
      核心动作 2：画中画
      ================================================================ */
   function setPipLabel(on) {
-    pipBtn.innerHTML = `<span class="ico">◱</span>${on ? '退出画中画' : '画中画'}`;
+    pipBtn.innerHTML = `<span class="ico" aria-hidden="true">◱</span>${on ? '退出画中画' : '画中画'}`;
+    // v2.2：文案变长，缓存的按钮条宽度作废，否则「退出画中画」会冲出视频右缘
+    state.hostWidth = 0;
+    if (state.video && host.style.visibility === 'visible') place(state.video);
   }
 
-  async function doPiP() {
+  // v2.2：「要不要管」必须**同步**判断。以前整个函数是 async，返回的是 Promise ——
+  // 按键处理里的 `if (!doPiP()) return` 永远不成立，于是**任何页面**上的 F2 都被吞掉
+  // （Google 表格编辑单元格、在线 IDE / 网盘重命名全部失灵）。现在判断同步做完，
+  // 只有真正的画中画请求是异步的。
+  function doPiP() {
     if (document.pictureInPictureElement) {
-      await document.exitPictureInPicture().catch(() => {});
+      document.exitPictureInPicture().catch(() => {});
       return true;
     }
     const video = currentVideo();
@@ -356,6 +431,13 @@
       toast('这个视频不支持画中画');
       return true;
     }
+    enterPiP(video);
+    return true;
+  }
+
+  // ⚠️ readyState ≥ 1 时 requestPictureInPicture 在第一个 await 之前就同步调用，
+  //    仍在按键的用户激活里；别在它前面加 await
+  async function enterPiP(video) {
     try {
       if (video.readyState < 1) {
         // 还没开始加载就点，浏览器会直接拒；先试着播一下
@@ -365,7 +447,6 @@
     } catch (err) {
       toast(`进入画中画失败${err && err.name ? '：' + err.name : ''}`);
     }
-    return true;
   }
 
   /* ================================================================
@@ -415,27 +496,58 @@
   /* ================================================================
      监听：快捷键
      ================================================================ */
-  addEventListener('keydown', (e) => {
-    const isEsc = e.key === 'Escape' || e.keyCode === 27;
-    const isF2 = e.key === 'F2' || e.keyCode === 113;
-    if (!isEsc && !isF2) return;
-
-    // 在输入框 / 可编辑区域里：完全不插手，Esc 交给站点自己处理
-    // （以前这里是「blur 掉输入框再吞掉按键」，会在写评论时莫名其妙丢失焦点）
-    if (isTyping(document.activeElement)) return;
-
-    if (isEsc) {
-      // 系统级全屏（F11 / video.requestFullscreen）交给浏览器自己退
-      if (document.fullscreenElement) return;
-      // 没有原生按钮、页面上也没有像样的视频 → 完全不插手，让站点自己处理 Esc
-      if (!doWebFullscreen()) return;
-    } else {
-      if (!doPiP()) return;
-    }
-
+  function swallow(e) {
     e.preventDefault();
     e.stopPropagation();
     e.stopImmediatePropagation();
+  }
+
+  // Esc 专用的判断顺序（v2.2）：
+  //   兜底全屏中：只有顶层弹层（模态 <dialog> / popover，盖在视频之上看得见）开着时让给它，否则退出全屏；
+  //   其余时候：页面上开着任何弹层 / 菜单就让给站点，否则才进网页全屏
+  function escAction() {
+    if (state.fallback) {
+      if (topLayerOpen()) return false;
+      return doWebFullscreen();
+    }
+    if (overlayOpen()) return false;
+    return doWebFullscreen();
+  }
+
+  addEventListener('keydown', (e) => {
+    const isEsc = e.key === 'Escape' || e.key === 'Esc' || e.keyCode === 27;
+    const isF2 = e.key === 'F2' || e.keyCode === 113;
+    if (!isEsc && !isF2) return;
+
+    // v2.2：带修饰键（⌘Esc、Ctrl+F2 …）是别的快捷键；输入法组字时 Esc 是「取消组字」
+    if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+    if (e.isComposing || e.keyCode === 229) return;
+
+    // v2.2：长按时的自动重复。第一下是脚本处理的，后面的就吞掉 —— 否则会反复进出全屏，
+    // 或者漏给站点、让站点自己的 Esc 把刚进的网页全屏又退掉；第一下不是脚本的，就原样放行
+    if (e.repeat) {
+      if (state.ownKey === e.key) swallow(e);
+      return;
+    }
+    state.ownKey = null;
+
+    // 在输入框 / 可编辑区域里：完全不插手，Esc 交给站点自己处理
+    // （以前这里是「blur 掉输入框再吞掉按键」，会在写评论时莫名其妙丢失焦点）
+    if (isTyping(deepActive())) return;
+
+    let handled;
+    if (isEsc) {
+      // 系统级全屏（F11 / video.requestFullscreen）交给浏览器自己退
+      if (document.fullscreenElement) return;
+      // 开着弹层、没有原生按钮、页面上也没有像样的视频 → 完全不插手，让站点自己处理 Esc
+      handled = escAction();
+    } else {
+      handled = doPiP();
+    }
+    if (!handled) return;
+
+    state.ownKey = e.key;
+    swallow(e);
   }, { capture: true });
 
   /* ================================================================

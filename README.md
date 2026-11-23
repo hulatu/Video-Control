@@ -4,7 +4,7 @@
 
 **一个 Tampermonkey 用户脚本：按 `Esc` 让视频铺满窗口，按 `F2` 塞进画中画。**
 
-[![version](https://img.shields.io/badge/version-2.1.0-1b1917?style=flat-square)](Video-Fullscreen.user.js)
+[![version](https://img.shields.io/badge/version-2.2.0-1b1917?style=flat-square)](Video-Fullscreen.user.js)
 [![userscript](https://img.shields.io/static/v1?label=%E7%B1%BB%E5%9E%8B&message=UserScript&color=2f7d5d&style=flat-square)](https://www.tampermonkey.net/)
 [![scope](https://img.shields.io/static/v1?label=%E9%80%82%E7%94%A8&message=%E4%BB%BB%E6%84%8F%E7%AB%99%E7%82%B9&color=4c6ef5&style=flat-square)](#-先找官方按钮没有再自己动手)
 [![license](https://img.shields.io/static/v1?label=%E8%AE%B8%E5%8F%AF&message=MIT&color=1b1917&style=flat-square)](LICENSE)
@@ -46,8 +46,10 @@
 
 | 按键 | 做什么 | 什么时候不接管 |
 | --- | --- | --- |
-| `Esc` | 网页全屏 / 退出 | 光标在输入框里・已经在系统全屏・页面上没有像样的视频 |
+| `Esc` | 网页全屏 / 退出 | 光标在输入框里・页面上开着弹窗或菜单・已经在系统全屏・页面上没有像样的视频 |
 | `F2` | 画中画 / 退出 | 光标在输入框里・页面上没有像样的视频 |
+
+带 `⌘` / `Ctrl` / `Alt` / `Shift` 的组合键、输入法正在组字时，两个键都不接管。
 
 两个键都是「先判断自己该不该管，再决定要不要拦」。判断结果是「不该管」时，脚本**什么都不做**，按键原样交给站点 —— 不会出现「我按 Esc 想关弹幕输入框，结果视频全屏了」。
 
@@ -65,7 +67,7 @@
 
 **为什么优先点官方按钮**：那是站点自己实现的全屏，弹幕层、控制条、弹幕输入框、播放进度都由它自己摆好，比自己拿 CSS 撑大可靠得多。CSS 兜底只是「这站没有官方按钮」时的备胎。
 
-兜底做的事只有四行：`<video>` 变成 `position: fixed` + `100vw × 100vh` + `object-fit: contain`，祖先链清掉 `transform`（很多站的播放器被包在 `transform` 容器里，不清掉 `fixed` 会失效），再锁住 `body` 滚动。按 `Esc` 原样退回。
+兜底做的事只有四行：`<video>` 变成 `position: fixed` + `100vw × 100vh` + `object-fit: contain`，祖先链清掉 `transform` / `filter` / `contain` / `will-change` / `perspective`（很多站的播放器被包在这类容器里，不清掉 `fixed` 会失效），再锁住 `body` 滚动。按 `Esc` 原样退回。
 
 ![兜底全屏：视频铺满视口，其余页面元素让开](screenshots/fullscreen.png)
 
@@ -81,14 +83,18 @@
 
 ## 🛡 不添乱
 
-这类「接管全局按键」的脚本最容易招人烦，所以 2.1 把大部分功夫花在「什么时候不管」上：
+这类「接管全局按键」的脚本最容易招人烦，所以 2.1 / 2.2 把大部分功夫花在「什么时候不管」上：
 
 | 情况 | 脚本的反应 |
 | --- | --- |
 | 页面上没有视频 | **一个 DOM 节点都不插**，样式也不插 |
 | 视频太小（不到视口 15%，或任一边不足 150px） | 当作没有视频，`Esc` 不拦、按钮不浮 |
-| 光标在 `<input>` / `<textarea>` / `contenteditable` 里 | 完全不插手：不失焦、不拦按键（写评论时按 `Esc` 想取消，就该取消） |
+| 光标在文本 `<input>` / `<textarea>` / `<select>` / `contenteditable` 里（包括 Shadow DOM 里的） | 完全不插手：不失焦、不拦按键（写评论时按 `Esc` 想取消，就该取消） |
+| 页面上开着弹窗 / 菜单：模态 `<dialog>`、`aria-modal`、popover，或焦点在展开的菜单 / 对话框里 | `Esc` 交给站点去关它，不拦。视频本身就在弹窗里时（比如 X 的媒体查看器）也一样 —— 要全屏就点按钮条 |
+| 带修饰键（`⌘Esc`、`Ctrl+F2` …）・输入法正在组字 | 不拦 |
+| 长按 `Esc` / `F2` | 只算一次，后面的自动重复也吞掉，不会反复进出全屏 |
 | 已经在系统全屏（`F11` 或原生全屏） | 交给浏览器自己退，脚本不抢 |
+| 兜底全屏中，视频被站内换页摘掉了 | 再按 `Esc` 照样退出、解开滚动锁 |
 | 按了 `Esc` 但判断不该管 | 不 `preventDefault`、不 `stopPropagation`，站点照常收到 |
 
 另外两个小决定：
@@ -157,6 +163,24 @@ const CFG = {
 8. 页面上只有小视频：不浮按钮、Esc 也不拦             ✓
 ```
 
+2.2 在模拟页面上跑了 21 个用例，同一套用例新旧两版对照（真实站点的回归仍需在浏览器里各点一遍）。新增行为：
+
+```
+ 9. 没有视频的页面：F2 不被拦（2.1 会吞掉）                    ✓
+10. 开着模态 <dialog> / aria-modal 弹窗：Esc 不被拦             ✓
+11. 焦点在展开的菜单 / aria-expanded 按钮上：Esc 不被拦         ✓
+12. 只挂着隐藏的弹窗（opacity 0）：Esc 照常全屏                 ✓
+13. 兜底全屏中视频被摘掉：Esc 仍能退出、解锁滚动               ✓
+14. 兜底全屏中开着模态 <dialog>：Esc 让给它；
+    只有被盖住的 aria-modal：照常退出                           ✓
+15. 官方按钮存在但没渲染、页面没视频：不抢 Esc                 ✓
+16. 带修饰键 / 输入法组字：不拦                                ✓
+17. 长按 Esc：只切换一次，重复事件被吞掉                       ✓
+18. 焦点在 Shadow DOM 里的输入框：不拦；在音量滑块上：照常全屏 ✓
+19. 提示条是 role=status，先清空、下一帧写字                   ✓
+20. 不支持 :modal 的旧浏览器也能认出模态弹窗                   ✓
+```
+
 用到的都是 2018 年以后就稳定的东西（Shadow DOM、`composedPath()`、`aspect-ratio` 之外的基本 CSS），Chrome 90+ / Firefox 90+ / Safari 15+ 都没问题。
 
 <details>
@@ -175,6 +199,23 @@ const CFG = {
 | 按钮条 | 只在视频上浮出，移到按钮上就消失 | 移到按钮上会续命 |
 | 画中画文案 | 不随状态变 | 进出画中画自动改文案 |
 | 控制台 | 每次注入都 `console.warn` | 静默 |
+
+</details>
+
+<details>
+<summary><b>🔧 2.2 相对 2.1 改了什么</b></summary>
+
+| 项 | 2.1 | 2.2 |
+| --- | --- | --- |
+| `F2` | `doPiP` 是 async，返回的 Promise 永远为真 —— **任何页面**的 `F2` 都被吞掉 | 同步判断要不要管，没有视频就放行 |
+| 弹窗 / 菜单开着时的 `Esc` | 一律抢走，连原生 `<dialog>` 都关不掉 | 交给站点去关 |
+| 官方按钮没渲染 | 退回 `btns[0]`，没在看视频也抢 `Esc` | 只认渲染出来的按钮 |
+| 兜底全屏中视频被摘掉 | `Esc` 找不到视频就放行，滚动锁解不开 | 先退出，再说别的 |
+| 修饰键 / 输入法 / 长按 | 不区分 | 修饰键与组字不拦；长按只算一次 |
+| 输入框判断 | 看不进 Shadow DOM；`<select>` 不算；音量滑块也算「在打字」 | 钻进 Shadow DOM；补 `<select>`；按钮类 `<input>` 不算 |
+| 兜底全屏 | 只清 `transform` | 再清 `filter` / `contain` / `will-change` / `perspective`；高度补 `100dvh` |
+| 读屏 | 图标会被念出来；提示条听不到 | 图标 `aria-hidden`，按钮带 `aria-keyshortcuts`，提示条 `role="status"` |
+| 「退出画中画」 | 按钮条宽度用旧缓存，会冲出视频右缘 | 文案变了就重新量 |
 
 </details>
 
