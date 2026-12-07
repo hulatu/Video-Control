@@ -1,0 +1,14 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>no video</title>
+<body>
+  <p>no video here</p>
+  <script>
+    window.__escPrevented = null;
+    window.__f2Prevented = null;
+    addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') window.__escPrevented = e.defaultPrevented;
+      if (e.key === 'F2') window.__f2Prevented = e.defaultPrevented;
+    });
+  </script>
+</body>

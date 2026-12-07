@@ -1,0 +1,11 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>shadow modal</title>
+<body>
+  <video width="900" height="506" style="display:block"></video>
+  <div id="host"></div>
+  <script>
+    const sr = document.getElementById('host').attachShadow({ mode: 'open' });
+    sr.innerHTML = '<div aria-modal="true" style="position:fixed;inset:0;background:rgba(0,0,0,.5)">modal in shadow</div>';
+  </script>
+</body>

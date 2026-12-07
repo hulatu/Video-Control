@@ -1,0 +1,13 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>shadow dialog</title>
+<body>
+  <video width="900" height="506" style="display:block"></video>
+  <div id="host"></div>
+  <script>
+    const sr = document.getElementById('host').attachShadow({ mode: 'open' });
+    sr.innerHTML = '<dialog id="d"><p>modal in shadow</p></dialog>';
+    window.sd = sr.getElementById('d');
+    window.sd.showModal();
+  </script>
+</body>

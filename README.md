@@ -4,7 +4,7 @@
 
 **一个 Tampermonkey 用户脚本：按 `Esc` 让视频铺满窗口，按 `F2` 塞进画中画。**
 
-[![version](https://img.shields.io/badge/version-2.2.0-1b1917?style=flat-square)](Video-Fullscreen.user.js)
+[![version](https://img.shields.io/badge/version-2.6.0-1b1917?style=flat-square)](Video-Fullscreen.user.js)
 [![userscript](https://img.shields.io/static/v1?label=%E7%B1%BB%E5%9E%8B&message=UserScript&color=2f7d5d&style=flat-square)](https://www.tampermonkey.net/)
 [![scope](https://img.shields.io/static/v1?label=%E9%80%82%E7%94%A8&message=%E4%BB%BB%E6%84%8F%E7%AB%99%E7%82%B9&color=4c6ef5&style=flat-square)](#-先找官方按钮没有再自己动手)
 [![license](https://img.shields.io/static/v1?label=%E8%AE%B8%E5%8F%AF&message=MIT&color=1b1917&style=flat-square)](LICENSE)
@@ -30,6 +30,7 @@
 | 怎么装 | [🚀 装法](#-装法) |
 | 想自己调 | [🎛 想微调](#-想微调) |
 | 坏了 / 不生效 | [🚧 注意](#-注意) |
+| 怎么跑回归测试 | [🧪 自动测试](#-自动测试) |
 
 ## 🎯 一句话
 
@@ -37,8 +38,9 @@
 
 这个脚本把这件事变成一个键：**`Esc`**。
 
-- 站点有官方网页全屏按钮 → 直接帮你点它（B 站、YouTube、斗鱼、虎牙、腾讯视频、爱奇艺）
-- 没有 → 用 CSS 把 `<video>` 撑满视口，页面其余部分让开
+- 站点有官方网页全屏按钮 → 直接帮你点它（B 站、YouTube、斗鱼、虎牙、腾讯视频、爱奇艺、Twitch、西瓜视频）
+- 没写进名单的站点 → 先按 `aria-label` / `title` / class 里的「网页全屏 / 影院模式」自动找按钮
+- 还是找不到 → 用 CSS 把 `<video>` 撑满视口，页面其余部分让开
 
 再送你一个 `F2` 进画中画，和一个鼠标移上去就浮出来的按钮条。
 
@@ -57,33 +59,42 @@
 
 | 站点 | 点的哪个按钮 | 备注 |
 | --- | --- | --- |
-| bilibili.com | `.bpx-player-ctrl-web`<br>`.squirtle-video-pagefullscreen`<br>`.bilibili-live-player-video-controller-web-fullscreen-btn-span` | 普通视频 / 番剧 / 直播 三种播放器各有一套 |
-| youtube.com | `.ytp-size-button` | 影院模式 |
+| bilibili.com | `.bpx-player-ctrl-web`<br>`.squirtle-video-pagefullscreen`<br>`.bilibili-live-player-video-controller-web-fullscreen-btn-span` | 普通视频 / 番剧 / 直播 三种播放器各有一套；能识别 `body.webscreen-fix` |
+| youtube.com | `.ytp-size-button` | 影院模式；能识别 `<ytd-watch-flexy theater>` |
+| twitch.tv | 旧版：`button[data-a-target="player-theatre-mode-button"]`<br>现版：按钮没有 `data-a-target`，靠自动匹配 `aria-label` 里的「影院模式 / Theatre Mode」 | 影院模式；能识别 `.persistent-player--theatre` |
+| ixigua.com | `.xgplayer-cssfullscreen` | XGPlayer 的 css fullscreen；能识别 `.xgplayer-is-cssfullscreen` |
 | douyu.com | `div[title="网页全屏"]`<br>`.layout-Player-toolbar-webFull` | |
 | huya.com | `.player-fullpage-btn` | |
 | v.qq.com | `.txp_btn_fake` | |
 | iqiyi.com | `.iqp-btn-webscreen` | |
-| 其余所有站点 | —— | 走 CSS 兜底 |
+| 其余所有站点 | 自动找 `aria-label` / `title` / `data-*` / class 里带「网页全屏 / 影院模式 / Web Fullscreen / Theatre Mode」的按钮 | 找不到才走 CSS 兜底 |
 
 **为什么优先点官方按钮**：那是站点自己实现的全屏，弹幕层、控制条、弹幕输入框、播放进度都由它自己摆好，比自己拿 CSS 撑大可靠得多。CSS 兜底只是「这站没有官方按钮」时的备胎。
 
-兜底做的事只有四行：`<video>` 变成 `position: fixed` + `100vw × 100vh` + `object-fit: contain`，祖先链清掉 `transform` / `filter` / `contain` / `will-change` / `perspective`（很多站的播放器被包在这类容器里，不清掉 `fixed` 会失效），再锁住 `body` 滚动。按 `Esc` 原样退回。
+**进入和退出都接管**：B 站、YouTube、Twitch 能读站点自己的状态，所以提示会说准「已进入 / 已退出」；已经用站点按钮进了网页全屏，再按 `Esc` 也能退出。进入后站点把控制条藏起来（`display: none`）时，脚本仍然找得到按钮并点它。
+
+> 2.3 现场点过的是 YouTube、B 站、Twitch（直播频道，靠 `aria-label` 自动匹配），以及芒果 TV 的「按钮被盖住 → 走 CSS 兜底」路径；斗鱼 / 虎牙 / 腾讯视频 / 爱奇艺沿用 2.2 的选择器，本次没有重新点。西瓜视频的 XGPlayer 类名来自播放器文档；本机桌面页被重定向到移动版，没能实测到按钮。
+
+兜底现在先找**播放器容器**：和视频基本同尺寸、带控制条 / 弹幕层兄弟节点的最近祖先。找得到就把容器撑满（`position: fixed` + `100vw × 100vh`），控制条、弹幕、字幕按钮会跟着走；找不到才退回 `<video>` 本身。祖先链清掉 `transform` / `filter` / `contain` / `will-change` / `perspective`（很多站的播放器被包在这类容器里，不清掉 `fixed` 会失效），再锁住 `body` 滚动。按 `Esc` 原样退回。
+
+视频在**开放 Shadow DOM** 里也能处理：脚本会穿透 shadow 边界找 `<video>` 和按钮，兜底样式注入到对应的 shadow root，祖先链跨 `shadowRoot.host` 继续往上清。
 
 ![兜底全屏：视频铺满视口，其余页面元素让开](screenshots/fullscreen.png)
 
 ## 🖱 不按键盘也行
 
-鼠标停在视频上，右上角会浮出两个磨砂玻璃按钮，停手 2.5 秒自动收起。
+鼠标停在视频上（触屏点一下也行），右上角会浮出两个磨砂玻璃按钮，停手 2.5 秒自动收起。
 
 ![按钮条细节](screenshots/bar.png)
 
 - 按钮放在 **Shadow DOM** 里，站点再激进的 `button { ... }` 也影响不到它，反过来它也不会污染站点样式
 - 鼠标移到按钮条上会重新计时，不会在你要点的瞬间消失
-- 画中画开着的时候，按钮文案会变成「退出画中画」
+- 网页全屏 / 画中画开着的时候，按钮文案会变、`aria-pressed` 也会跟着变；触屏上按钮会加大点击区
+- 需要完全关掉某个站：`CFG.disabledHosts`
 
 ## 🛡 不添乱
 
-这类「接管全局按键」的脚本最容易招人烦，所以 2.1 / 2.2 把大部分功夫花在「什么时候不管」上：
+这类「接管全局按键」的脚本最容易招人烦，所以 2.1–2.6 把大部分功夫花在「什么时候不管」上：
 
 | 情况 | 脚本的反应 |
 | --- | --- |
@@ -91,10 +102,20 @@
 | 视频太小（不到视口 15%，或任一边不足 150px） | 当作没有视频，`Esc` 不拦、按钮不浮 |
 | 光标在文本 `<input>` / `<textarea>` / `<select>` / `contenteditable` 里（包括 Shadow DOM 里的） | 完全不插手：不失焦、不拦按键（写评论时按 `Esc` 想取消，就该取消） |
 | 页面上开着弹窗 / 菜单：模态 `<dialog>`、`aria-modal`、popover，或焦点在展开的菜单 / 对话框里 | `Esc` 交给站点去关它，不拦。视频本身就在弹窗里时（比如 X 的媒体查看器）也一样 —— 要全屏就点按钮条 |
+| 只挂着隐藏的抽屉 / 弹窗：父级 `opacity:0`、被移出视口、`aria-hidden` / `inert` | 不算「开着」，`Esc` 照常全屏（2.4 修） |
+| Shadow DOM 里的弹窗 / `<dialog>` / `aria-modal` | 也识别，`Esc` 交给站点（2.6 修） |
 | 带修饰键（`⌘Esc`、`Ctrl+F2` …）・输入法正在组字 | 不拦 |
 | 长按 `Esc` / `F2` | 只算一次，后面的自动重复也吞掉，不会反复进出全屏 |
 | 已经在系统全屏（`F11` 或原生全屏） | 交给浏览器自己退，脚本不抢 |
-| 兜底全屏中，视频被站内换页摘掉了 | 再按 `Esc` 照样退出、解开滚动锁 |
+| 兜底全屏中，视频被站内换页摘掉了 | 250ms 内自动解开滚动锁，不用再按 `Esc`；按 `Esc` 也能退（2.4 修） |
+| 官方按钮被别的内容盖住（控制条没唤出来，比如芒果 TV） | 不点它，改用 CSS 兜底；不会「吞掉 `Esc` 但什么也没发生」 |
+| 已经在站点的网页全屏里，控制条又被藏起来 | 仍然点得到（`display: none` 也能 `.click()`），退出网页全屏 |
+| 兜底全屏中按 `F2` 进画中画 | 先退出兜底再进 PiP，页面不留黑底和滚动锁（2.4 修） |
+| 视频在开放的 Shadow DOM 里 | 能找、能撑满、能退出；`closed` shadow root 不行（2.5） |
+| 页面上有多个播放器 | 优先当前视频所在的播放器，不点到旁边那个（2.6） |
+| 站点有严格 CSP / Trusted Types | 样式走 `adoptedStyleSheets`，脚本不碰 `innerHTML`（2.5） |
+| 兜底时站点有自己的控制条 / 弹幕层 | 优先把播放器容器一起撑大，而不是只搬 `<video>`（2.5） |
+| 页面上只有角落的预览小视频、却挂着原生按钮 | 不接管，`Esc` 不拦 |
 | 按了 `Esc` 但判断不该管 | 不 `preventDefault`、不 `stopPropagation`，站点照常收到 |
 
 另外两个小决定：
@@ -118,10 +139,15 @@
 
 ```js
 const CFG = {
-  uiHideDelay:  2500,   // 鼠标离开视频后多久收起按钮（ms）
-  minVideoArea: 0.15,   // 视频至少要占视口 15% 才认作「在看视频」
-  minVideoSide: 150,    // 视频任一边小于这个值就不算（px）
-  zIndex:       2147483000
+  uiHideDelay:      2500,   // 鼠标离开视频后多久收起按钮（ms）
+  toastDuration:    2200,   // 提示条停留时长（ms）
+  minVideoArea:     0.15,   // 视频至少要占视口 15% 才认作「在看视频」
+  minVideoSide:     150,    // 视频任一边小于这个值就不算（px）
+  minReadableWidth: 640,    // 大屏兜底：宽 ≥ 640 且高 ≥ 360 也算
+  minReadableHeight: 360,
+  preferContainer:  true,   // 兜底时优先搬播放器容器；复杂播放器可设 false 只搬 video
+  disabledHosts:    [],     // 这些域上完全不接管（支持子域）
+  zIndex:           2147483000
 };
 ```
 
@@ -129,13 +155,21 @@ const CFG = {
 
 - **按钮条太容易消失**：`uiHideDelay: 5000`
 - **小窗口 / 分屏下 `Esc` 不生效**：说明视频没到视口 15%，把 `minVideoArea` 调到 `0.08`
-- **怕误伤页面上的小广告视频**：把 `minVideoArea` 提到 `0.3`
+- **4K / 大屏上 `Esc` 不生效**：2.4 已经用 `minReadableWidth` / `minReadableHeight` 兜底；还不生效就把它们降到视频实际尺寸以下（比如 `480` / `270`）
+- **怕误伤页面上的小广告视频**：把 `minVideoArea` 提到 `0.3`，或把 `minReadableWidth` 提到 `960`
+- **某些站的控制条位置不对**（比如芒果 TV）：把 `preferContainer` 设为 `false`，只搬 `<video>`，控制条会留在原位（至少还看得见）
+- **某个网站完全不想接管**：`disabledHosts: ['example.com']`，子域也会一起关掉
+- **提示条太短 / 太长**：调 `toastDuration`
 - **按钮条挡住了站点自己的控件**：`zIndex` 调低一档
 
-**想加一个站点**（等站点改版换了类名也一样）：在 `siteRules` 里加一行就行，`host` 用 `includes` 匹配，`webBtn` 可以是逗号分隔的多个选择器：
+**想加一个站点**（等站点改版换了类名也一样）：在 `siteRules` 里加一行就行，`host` 用 `includes` 匹配，`webBtn` 可以是逗号分隔的多个选择器；知道它怎么判断「正在网页全屏」的话，再补一个 `isOn`，提示就能说准进入 / 退出：
 
 ```js
-{ host: 'example.com', webBtn: '.player-btn-webscreen' },
+{
+  host: 'example.com',
+  webBtn: '.player-btn-webscreen',
+  isOn: () => document.body.classList.contains('is-webscreen')
+},
 ```
 
 加完不用重启浏览器，Tampermonkey 里保存即生效。
@@ -146,7 +180,26 @@ const CFG = {
 - **兜底全屏是 CSS，不是真全屏**：浏览器地址栏还在，按 `F11` 才是真全屏。好处是切换窗口不会被退出。
 - **画中画可能被拒**：DRM 视频（Netflix 之类）、跨域视频、或者站点写了 `disablePictureInPicture` 的，浏览器会直接拒绝，脚本会提示「进入画中画失败：NotAllowedError」或「这个视频不支持画中画」。
 - **站点改版会失效**：`siteRules` 里的选择器一变，那个站点就退化成 CSS 兜底（仍然可用，只是没官方按钮那么完美）。改选择器即可。
+- **自动识别靠标签**：只认「网页全屏 / 影院模式 / Web Fullscreen / Theatre Mode」，不认单独的「全屏」—— 后者是真全屏。站点如果只画了一个没有 `aria-label`、`title`、class 线索的图标，还是会退到 CSS 兜底。
+- **有些按钮只认真实鼠标点击**：比如芒果 TV 的网页全屏按钮对脚本合成点击没反应。脚本会检查按钮有没有被页面内容盖住，被盖住就改走 CSS 兜底，不会空吞 `Esc`。
+- **关闭的 Shadow DOM 抓不到**：只支持 `attachShadow({ mode: 'open' })` 的播放器；`closed` 的看不到内部，和 iframe 一样只能靠站点自己的按钮。
 - **不联网、不读内容**：脚本不发起任何请求，只找 `<video>`、算尺寸、点按钮。
+
+## 🧪 自动测试
+
+```sh
+./tests/run.sh
+```
+
+用 [ego-browser](https://github.com/hulatu/ego-browser) 的 `ego-browser nodejs` 驱动 Chromium：在 document-start 注入脚本，本地 HTTP server 提供 fixtures（`csp.html` 和 `trusted-types.html` 带响应头）。当前 **34 个断言全过**：
+
+```
+34 passed, 0 failed
+```
+
+覆盖：没有视频时两个键都不拦、兜底进入 / 退出、`aria-pressed` 跟着变、触屏唤出按钮、SPA 自动解锁、4K 视口、通用 / `active` / 被盖住 / 真全屏按钮、多播放器、模态与隐藏抽屉（含 Shadow DOM 里的 `<dialog>` / `aria-modal`）、播放器容器、Shadow DOM（兜底和原生按钮）、严格 CSP、Trusted Types、PiP 与兜底互斥、不误点自己的按钮。用例清单和加法见 `tests/README.md`。
+
+> 真实站点的回归（YouTube / B 站 / Twitch / 芒果 TV）仍然手动点，自动测试只覆盖本地 fixture。
 
 ## 🧪 兼容性
 
@@ -163,7 +216,7 @@ const CFG = {
 8. 页面上只有小视频：不浮按钮、Esc 也不拦             ✓
 ```
 
-2.2 在模拟页面上跑了 21 个用例，同一套用例新旧两版对照（真实站点的回归仍需在浏览器里各点一遍）。新增行为：
+2.2 在模拟页面上跑了 20 个用例，同一套用例新旧两版对照（真实站点的回归仍需在浏览器里各点一遍）。新增行为：
 
 ```
  9. 没有视频的页面：F2 不被拦（2.1 会吞掉）                    ✓
@@ -181,7 +234,35 @@ const CFG = {
 20. 不支持 :modal 的旧浏览器也能认出模态弹窗                   ✓
 ```
 
-用到的都是 2018 年以后就稳定的东西（Shadow DOM、`composedPath()`、`aspect-ratio` 之外的基本 CSS），Chrome 90+ / Firefox 90+ / Safari 15+ 都没问题。
+2.3 的验收分两部分：
+
+- **真实站点**（CDP 注入脚本 + 真实按键）：YouTube 进入影院模式 / 再按退出 / 用站点按钮先进入再按 `Esc` 退出；B 站网页全屏同样三组；B 站进入后把控制条 `display: none` 仍能退出；Twitch 直播频道进入 / 退出影院模式（按钮没有 `data-a-target`，走 `aria-label` 自动匹配）；芒果 TV 的控制条没唤出时按钮被页面盖住，脚本改走 CSS 兜底而不是空吞 `Esc`。
+- **本地模拟页**：没有视频时 `Esc` / `F2` 都不拦；兜底全屏进入 / 退出；模态弹窗开着时 `Esc` 放行；带 `aria-label="网页全屏"` 的按钮会被点到；只有 `title="全屏"` 的真全屏按钮不会被误点；按钮被浮层盖住时不点、改兜底。
+
+> 2.3 的 YouTube 修复是真的抓到一个大 bug：YouTube 开了 Trusted Types（`require-trusted-types-for 'script'`），旧版往 Shadow DOM 赋 `innerHTML` 会直接抛 `TypeError`。异常发生在 IIFE 里，`__mvfsLoaded` 却已经置 `true`，结果整个脚本在 YouTube 上**一行都没跑起来** —— 不浮按钮、`Esc` 不接管、控制台还没有明显报错。2.3 全部改成 `createElement` / `textContent`，不再碰 `innerHTML`。
+
+2.4 修的是五个 P0，都在本地 fixture / 真实站点上回归过：
+
+```
+21. 兜底中 SPA 换页删掉视频：250ms 内自动解锁，不用再按 Esc        ✓
+22. 4K 视口（3840×2160）+ 900×506 视频：Esc 能进兜底               ✓
+23. 通用按钮带 active 类：按钮被点到，不再被状态词误伤             ✓
+24. 兜底中按 F2：PiP 成功时兜底已清、滚动锁已解                     ✓
+25. 视口外的 aria-modal / 父级 opacity:0 的抽屉：不再拦 Esc         ✓
+26. 回归：YouTube / B 站 / Twitch 直播进入退出正常                  ✓
+27. 回归：本地 10 个用例（无视频、兜底、通用按钮、被盖住按钮、
+    状态容器、真全屏按钮、模态弹窗）全部通过                        ✓
+```
+
+> Twitch 的控制条包在 `<section aria-hidden="true">`（skip-link 容器）里，2.4 的 `aria-hidden` 判断只放在弹层检查里，没有一刀切到按钮上 —— 否则 Twitch 会误退到 CSS 兜底。
+
+2.5 把第二批收进自动化测试：
+
+- **真实站点**（document-start 注入）：YouTube / B 站 / Twitch 直播进入退出正常；芒果 TV 走 CSS 兜底正常。
+- **自动测试**：2.5 当时 `./tests/run.sh` → **28 passed, 0 failed**；2.6 已扩到 34 个断言。
+- **新增覆盖**：播放器容器（控制条跟着到底）、开放 Shadow DOM（找视频 / 按钮、样式注入 root、跨 host 清祖先）、严格 CSP（`adoptedStyleSheets`）、Trusted Types，以及「通用匹配不会点到脚本自己的按钮」。
+
+用到的都是 2018 年以后就稳定的东西（Shadow DOM、`composedPath()`、`aspect-ratio` 之外的基本 CSS）。样式注入优先 `adoptedStyleSheets`（Chrome 73+ / Firefox 101+ / Safari 16.4+），更老的浏览器回退 `<style>`；严格 CSP 下需要前者。
 
 <details>
 <summary><b>🔧 2.1 相对 1.x 改了什么</b></summary>
@@ -216,6 +297,67 @@ const CFG = {
 | 兜底全屏 | 只清 `transform` | 再清 `filter` / `contain` / `will-change` / `perspective`；高度补 `100dvh` |
 | 读屏 | 图标会被念出来；提示条听不到 | 图标 `aria-hidden`，按钮带 `aria-keyshortcuts`，提示条 `role="status"` |
 | 「退出画中画」 | 按钮条宽度用旧缓存，会冲出视频右缘 | 文案变了就重新量 |
+
+</details>
+
+<details>
+<summary><b>🔧 2.3 相对 2.2 改了什么</b></summary>
+
+| 项 | 2.2 | 2.3 |
+| --- | --- | --- |
+| YouTube | 被 Trusted Types 拦在 `innerHTML`，整个脚本没跑起来 | 改用 `createElement` / `textContent`，YouTube 正常 |
+| 站点名单 | 6 个站点，其余全靠 CSS | 加 Twitch、西瓜视频；站点没写进名单时，按无障碍标签自动找「网页全屏 / 影院模式」按钮 |
+| 进入 / 退出 | 盲点按钮，提示一律「已切换网页全屏」 | B 站 / YouTube / Twitch / 西瓜视频读站点状态，提示说准「已进入 / 已退出」 |
+| 已用站点按钮进入网页全屏 | 按钮被站点藏起来就找不到，可能叠一层 CSS 兜底 | 按钮藏起来也点得到；实在没有按钮就把 `Esc` 让给站点 |
+| 原生按钮被页面内容盖住 | 照样 `.click()`，吞掉 `Esc` 却什么也没发生 | 先用 `elementFromPoint` 检查，不可点就改走 CSS 兜底 |
+| 没有像样的视频、却有原生按钮 | 先点按钮、后找视频，首页预览播放器也会被接管 | 先确认有大视频，再点按钮 |
+| 提示条 / 按钮 DOM | `innerHTML` | `createElement` / `replaceChildren`，兼容 Trusted Types |
+
+</details>
+
+<details>
+<summary><b>🔧 2.4 相对 2.3 改了什么</b></summary>
+
+| 项 | 2.3 | 2.4 |
+| --- | --- | --- |
+| 兜底状态 | `state.fallback` 布尔值，SPA 换页后会和 DOM 脱节 | 从 `.mv-fallback-fs` 读；兜底期间用 MutationObserver + `popstate` 检查，视频没了自动解锁 |
+| 大屏判据 | 只看「≥ 视口 15%」；4K 屏上 960×540 只有 6% | 面积不够时再看绝对尺寸（640×360）和宽度占比，大屏 / 宽银幕也能接管 |
+| 通用按钮的 `active` 类 | 带 `active` / `--active` / `is-active` 的按钮被当成状态容器，直接跳过 | 按钮类优先；只有 `is-` 开头且没有 btn / control 等控件词的纯状态容器才排除 |
+| 隐藏弹层 | 只看元素自己的 opacity | `checkVisibility` 连祖先 opacity / visibility 一起看；视口外、`aria-hidden` / `inert` 的抽屉不算「开着」 |
+| 画中画 | 兜底中进 PiP，页面留着黑底和滚动锁 | `enterpictureinpicture` 时先清兜底，再进 PiP |
+| Twitch 控制条 | `aria-hidden` 一刀切会误伤 skip-link 容器里的按钮 | `aria-hidden` / `inert` 只用于弹层检查，不用于按钮 |
+
+</details>
+
+<details>
+<summary><b>🔧 2.5 相对 2.4 改了什么</b></summary>
+
+| 项 | 2.4 | 2.5 |
+| --- | --- | --- |
+| 运行时机 | `@run-at document-end`，站点监听器可能先注册 | `@run-at document-start`，一进来就挂键盘监听 |
+| 初始化标志 | 开头就置 `__mvfsLoaded = true` | 初始化成功后才置位，异常不会再被这个标志掩盖 |
+| Shadow DOM | 只有鼠标悬停能抓到 shadow 里的视频 | `mainVideo` / `nativeBtn` / `genericBtn` 都穿透开放 shadow root；兜底样式注入对应 root，祖先链跨 `host` 继续清 |
+| 严格 CSP | `<style>` 注入会被 `style-src` 拦 | 优先 `adoptedStyleSheets`，老浏览器回退 `<style>` |
+| CSS 兜底目标 | 只搬 `<video>`，站点控制条 / 弹幕留在原位 | 优先搬同尺寸、带控制层的播放器容器；找不到才退回视频 |
+| 自匹配 | 深查询会找到脚本自己的「网页全屏」按钮 | `deepQueryAll` 跳过 `#mvfs-ui` / `#mvfs-toast` |
+| 测试 | README 里的手工清单 | `tests/run.sh`，28 个断言可重复运行 |
+
+</details>
+
+<details>
+<summary><b>🔧 2.6 相对 2.5 改了什么</b></summary>
+
+| 项 | 2.5 | 2.6 |
+| --- | --- | --- |
+| Shadow DOM 弹层 | `anyShown` / `topLayerOpen` 只看 light DOM，shadow `<dialog>` / `aria-modal` 被忽略 | 改成 light-first + `deepQueryAll`；再检查 shadow host 的 `aria-hidden` / `opacity` / `inert` |
+| 多播放器 | `genericBtn` 按文档顺序取第一个按钮，可能点到旁边播放器 | 先看当前视频的 `closest('[class*=player]')`，找不到才全局 |
+| 复杂播放器 | 容器提升一刀切，芒果 TV 控制条会被推出视口 | `CFG.preferContainer`，可设 `false` 只搬 `<video>` |
+| 触屏 | 只有 `mousemove` 出按钮 | `pointerdown` 也能唤出；`pointer: coarse` 加大按钮 |
+| 状态 | 网页全屏按钮文案不变、没有 `aria-pressed` | 文案和 `aria-pressed` 跟着状态变；PiP 也补 `aria-pressed` |
+| 错误提示 | `进入画中画失败：NotAllowedError` | 映射成「先点一下视频再按 F2」等；toast 支持换行 / 限宽，停留 2.2s |
+| 关闭开关 | 只能改代码 | `CFG.disabledHosts` |
+| 域名匹配 | `hostname.includes(host)` | 精确 / 后缀匹配，`notyoutube.com` 不再命中 |
+| 测试 | 28 个断言 | 34 个（新增 shadow 弹层、多播放器、触屏、aria） |
 
 </details>
 

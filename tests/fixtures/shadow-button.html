@@ -1,0 +1,16 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>shadow button</title>
+<body>
+  <div id="host"></div>
+  <script>
+    const sr = document.getElementById('host').attachShadow({ mode: 'open' });
+    sr.innerHTML = '<div class="player-wrap" style="position:relative;width:900px;height:506px">' +
+      '<video width="900" height="506" style="display:block"></video>' +
+      '<div id="ctl" role="button" aria-label="网页全屏" style="cursor:pointer">⛶</div>' +
+      '</div>';
+    window.sr = sr;
+    window.clicks = 0;
+    sr.getElementById('ctl').addEventListener('click', () => window.clicks++);
+  </script>
+</body>

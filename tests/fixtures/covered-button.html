@@ -1,0 +1,12 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>covered button</title>
+<body>
+  <video width="900" height="506" style="display:block"></video>
+  <div id="ctl" role="button" aria-label="网页全屏" style="cursor:pointer">⛶</div>
+  <div style="position:fixed;inset:0;background:rgba(0,0,0,.1)"></div>
+  <script>
+    window.clicks = 0;
+    document.getElementById('ctl').addEventListener('click', () => window.clicks++);
+  </script>
+</body>
