@@ -2,9 +2,9 @@
 
 # 🎬 视频网页全屏 / 画中画
 
-**一个 Tampermonkey 用户脚本：按 `Esc` 让视频铺满窗口，按 `F2` 塞进画中画。**
+**一个 Tampermonkey 用户脚本：按 `Esc` 让视频铺满窗口，按 `F2` 塞进画中画，还能调速度、固定速度，以及一整套 YouTube 风格播放快捷键。**
 
-[![version](https://img.shields.io/badge/version-2.6.0-1b1917?style=flat-square)](Video-Fullscreen.user.js)
+[![version](https://img.shields.io/badge/version-2.8.0-1b1917?style=flat-square)](Video-Fullscreen.user.js)
 [![userscript](https://img.shields.io/static/v1?label=%E7%B1%BB%E5%9E%8B&message=UserScript&color=2f7d5d&style=flat-square)](https://www.tampermonkey.net/)
 [![scope](https://img.shields.io/static/v1?label=%E9%80%82%E7%94%A8&message=%E4%BB%BB%E6%84%8F%E7%AB%99%E7%82%B9&color=4c6ef5&style=flat-square)](#-先找官方按钮没有再自己动手)
 [![license](https://img.shields.io/static/v1?label=%E8%AE%B8%E5%8F%AF&message=MIT&color=1b1917&style=flat-square)](LICENSE)
@@ -26,6 +26,8 @@
 | 有哪些快捷键 | [⚡ 两个键](#-两个键) |
 | 为什么有的站点更好用 | [🥇 先找官方按钮，没有再自己动手](#-先找官方按钮没有再自己动手) |
 | 不想按键盘 | [🖱 不按键盘也行](#-不按键盘也行) |
+| 调速度 / 固定速度 | [⏩ 调速和固定速度](#-调速和固定速度) |
+| 播放快捷键 | [🎹 YouTube 风格快捷键](#-youtube-风格快捷键) |
 | 会不会跟站点打架 | [🛡 不添乱](#-不添乱) |
 | 怎么装 | [🚀 装法](#-装法) |
 | 想自己调 | [🎛 想微调](#-想微调) |
@@ -83,7 +85,7 @@
 
 ## 🖱 不按键盘也行
 
-鼠标停在视频上（触屏点一下也行），右上角会浮出两个磨砂玻璃按钮，停手 2.5 秒自动收起。
+鼠标停在视频上（触屏点一下也行），右上角会浮出磨砂玻璃按钮条，停手 2.5 秒自动收起。
 
 ![按钮条细节](screenshots/bar.png)
 
@@ -92,9 +94,54 @@
 - 网页全屏 / 画中画开着的时候，按钮文案会变、`aria-pressed` 也会跟着变；触屏上按钮会加大点击区
 - 需要完全关掉某个站：`CFG.disabledHosts`
 
+## ⏩ 调速和固定速度
+
+按钮条最右边是速度按钮 `⏱ 1×`，点开是这个面板：
+
+- 预设倍速：`0.5×` / `0.75×` / `1×` / `1.25×` / `1.5×` / `1.75×` / `2×` / `2.5×` / `3×`，当前速度会高亮
+- 下方是 **固定速度** 开关（2.7 新增）
+
+**调速**：点一个预设倍速，当前视频立刻变到那个速度，按钮上的数字跟着改。未固定时脚本不拦站点自己的速度变化（比如站点自带倍速菜单或换集后重置为 1×）。
+
+**固定速度**：打开开关后，速度按钮变成蓝色 🔒 图标，脚本会：
+
+- 站点把视频改回 1×（换集、换源、重新加载、站点脚本重置）→ 自动改回选定速度
+- 页面上新出现的视频开始播放 → 自动套用选定速度
+- 按站点记在 `localStorage`（`mvfs:speed:v1`）：同一个站点刷新 / 重新打开页面后仍然保持固定；换站点默认不继承，避免在别的站莫名其妙变 2×（想关掉记忆把 `CFG.rememberSpeed` 设为 `false`）
+
+面板开着时按钮条不会自动收起；按 `Esc` 先关面板（不会顺手把视频全屏），或点面板外面收起。固定速度只纠正 `playbackRate`，不改视频内容和站点自带的倍速菜单。
+
+## 🎹 YouTube 风格快捷键
+
+2.8 把 YouTube 上常用的播放快捷键搬到了所有站点（只要页面上有像样的 `<video>`）：
+
+| 按键 | 做什么 |
+| --- | --- |
+| 空格 / `K` | 播放 / 暂停 |
+| `J` / `L` | 快退 / 快进 10 秒 |
+| `←` / `→` | 快退 / 快进 5 秒 |
+| `↑` / `↓` | 音量 +5% / -5%（静音时按 `↑` 会自动取消静音） |
+| `M` | 静音 / 取消静音 |
+| `0`–`9` | 跳到 0%–90% 的进度 |
+| `,` / `.` | 暂停时上一帧 / 下一帧（按 30fps 估算，`CFG.frameStep` 可调） |
+| `Shift` + `,` / `.`（`<` / `>`） | 速度降 / 升一档，走 `CFG.speeds` 里的预设；固定速度开着时改的是固定目标并自动保存 |
+| `?` | 提示条里列出快捷键 |
+
+按下后底部提示条会给出反馈（如「快退 10 秒」「音量 55%」「播放速度 1.5×」）。和前面两个键一样，这些快捷键会先判断该不该管：
+
+- 输入框 / 可编辑区域里、输入法组字时、带 `Ctrl` / `⌘` / `Alt` 的组合键 → 原样放行
+- 页面上开着弹窗 / 菜单 / 展开的对话框 → 原样放行
+- 焦点在按钮、链接、复选框等控件上时，空格留给控件自己激活
+- 页面上没有够大的视频 → 一个键都不拦
+- 长按只算一次，自动重复会被吞掉，不会连跳十几次
+
+**没有加进来的**：`F` 全屏、`T` 影院模式、`C` 字幕、`I` 迷你播放器、`Shift+N/P` 下一个视频这些是站点私有功能，交给站点自己处理；本脚本的网页全屏是 `Esc`，画中画是 `F2`。
+
+> 左/右/上/下和空格在「有视频的页面」上会被脚本接管（和 YouTube 一致），如果某个站用这些键做别的事，或在有视频的文章页想用方向键滚动，把 `CFG.shortcuts` 设为 `false` 就能整套关掉。
+
 ## 🛡 不添乱
 
-这类「接管全局按键」的脚本最容易招人烦，所以 2.1–2.6 把大部分功夫花在「什么时候不管」上：
+这类「接管全局按键」的脚本最容易招人烦，所以 2.1–2.8 把大部分功夫花在「什么时候不管」上：
 
 | 情况 | 脚本的反应 |
 | --- | --- |
@@ -147,6 +194,10 @@ const CFG = {
   minReadableHeight: 360,
   preferContainer:  true,   // 兜底时优先搬播放器容器；复杂播放器可设 false 只搬 video
   disabledHosts:    [],     // 这些域上完全不接管（支持子域）
+  speeds:           [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3], // 速度面板里的预设倍速
+  rememberSpeed:    true,   // 固定速度后按站点记住（localStorage）
+  shortcuts:        true,   // YouTube 风格播放快捷键（空格/K、J/L、方向键、M、0-9、,/.、Shift+,/. 调速）
+  frameStep:        1 / 30, // 逐帧步长（秒）
   zIndex:           2147483000
 };
 ```
@@ -154,6 +205,10 @@ const CFG = {
 几个常见的改法：
 
 - **按钮条太容易消失**：`uiHideDelay: 5000`
+- **想要别的预设速度**（比如 `4`、`0.25`）：改 `speeds` 数组，范围会限制在 0.25–4×；`Shift+,/.` 也按这个数组一档一档跳
+- **不想让固定速度跨页面记住**：`rememberSpeed: false`
+- **不想要 YouTube 快捷键**：`shortcuts: false`
+- **逐帧每次跳太多 / 太少**：改 `frameStep`（默认 `1/30` 秒，按 24fps 视频可设 `1/24`）
 - **小窗口 / 分屏下 `Esc` 不生效**：说明视频没到视口 15%，把 `minVideoArea` 调到 `0.08`
 - **4K / 大屏上 `Esc` 不生效**：2.4 已经用 `minReadableWidth` / `minReadableHeight` 兜底；还不生效就把它们降到视频实际尺寸以下（比如 `480` / `270`）
 - **怕误伤页面上的小广告视频**：把 `minVideoArea` 提到 `0.3`，或把 `minReadableWidth` 提到 `960`
@@ -183,7 +238,10 @@ const CFG = {
 - **自动识别靠标签**：只认「网页全屏 / 影院模式 / Web Fullscreen / Theatre Mode」，不认单独的「全屏」—— 后者是真全屏。站点如果只画了一个没有 `aria-label`、`title`、class 线索的图标，还是会退到 CSS 兜底。
 - **有些按钮只认真实鼠标点击**：比如芒果 TV 的网页全屏按钮对脚本合成点击没反应。脚本会检查按钮有没有被页面内容盖住，被盖住就改走 CSS 兜底，不会空吞 `Esc`。
 - **关闭的 Shadow DOM 抓不到**：只支持 `attachShadow({ mode: 'open' })` 的播放器；`closed` 的看不到内部，和 iframe 一样只能靠站点自己的按钮。
-- **不联网、不读内容**：脚本不发起任何请求，只找 `<video>`、算尺寸、点按钮。
+- **固定速度只能改 `<video>` 的 `playbackRate`**：如果站点换集 / 加载新视频后脚本没有拿到事件（比如播放器在 `closed` Shadow DOM 或 iframe 里），固定速度可能晚一拍才生效；站点如果自己在 `ratechange` 里反复抢速度，脚本一秒内最多纠正 30 次后放弃这一轮，避免卡死页面。
+- **快捷键只控制 `<video>` 本身**：播放 / 暂停 / 进度 / 音量 / 倍速都直接改原生 `<video>`，站点自定义播放器如果不用原生属性（少见），可能不同步；帧率拿不到时逐帧按 30fps 估算。
+- **快捷键会和站点自己的快捷键重叠**：只对「有够大视频」的页面生效，输入框 / 弹层 / 修饰键都放行；如果某个站用 `j/k/l/m/方向键` 做别的，设 `CFG.shortcuts: false` 关闭。
+- **不联网、不读内容**：脚本不发起任何请求，只找 `<video>`、算尺寸、点按钮、读写本地的固定速度偏好。
 
 ## 🧪 自动测试
 
@@ -191,13 +249,13 @@ const CFG = {
 ./tests/run.sh
 ```
 
-用 [ego-browser](https://github.com/hulatu/ego-browser) 的 `ego-browser nodejs` 驱动 Chromium：在 document-start 注入脚本，本地 HTTP server 提供 fixtures（`csp.html` 和 `trusted-types.html` 带响应头）。当前 **34 个断言全过**：
+用 [ego-browser](https://github.com/hulatu/ego-browser) 的 `ego-browser nodejs` 驱动 Chromium：在 document-start 注入脚本，本地 HTTP server 提供 fixtures（`csp.html` 和 `trusted-types.html` 带响应头）。当前 **62 个断言全过**：
 
 ```
-34 passed, 0 failed
+62 passed, 0 failed
 ```
 
-覆盖：没有视频时两个键都不拦、兜底进入 / 退出、`aria-pressed` 跟着变、触屏唤出按钮、SPA 自动解锁、4K 视口、通用 / `active` / 被盖住 / 真全屏按钮、多播放器、模态与隐藏抽屉（含 Shadow DOM 里的 `<dialog>` / `aria-modal`）、播放器容器、Shadow DOM（兜底和原生按钮）、严格 CSP、Trusted Types、PiP 与兜底互斥、不误点自己的按钮。用例清单和加法见 `tests/README.md`。
+覆盖：没有视频时两个键都不拦、兜底进入 / 退出、`aria-pressed` 跟着变、触屏唤出按钮、SPA 自动解锁、4K 视口、通用 / `active` / 被盖住 / 真全屏按钮、多播放器、模态与隐藏抽屉（含 Shadow DOM 里的 `<dialog>` / `aria-modal`）、播放器容器、Shadow DOM（兜底和原生按钮）、严格 CSP、Trusted Types、PiP 与兜底互斥、不误点自己的按钮、调速与固定速度（重置拉回、新视频套用、跨页面记忆、Esc 关面板）、YouTube 快捷键（K、J/L、方向键、0–9、音量/静音、逐帧、Shift+,/. 调速与固定速度联动、`?` 帮助、输入框/修饰键/无视频放行）。用例清单和加法见 `tests/README.md`。
 
 > 真实站点的回归（YouTube / B 站 / Twitch / 芒果 TV）仍然手动点，自动测试只覆盖本地 fixture。
 
@@ -358,6 +416,33 @@ const CFG = {
 | 关闭开关 | 只能改代码 | `CFG.disabledHosts` |
 | 域名匹配 | `hostname.includes(host)` | 精确 / 后缀匹配，`notyoutube.com` 不再命中 |
 | 测试 | 28 个断言 | 34 个（新增 shadow 弹层、多播放器、触屏、aria） |
+
+</details>
+
+<details>
+<summary><b>🔧 2.7 相对 2.6 改了什么</b></summary>
+
+| 项 | 2.6 | 2.7 |
+| --- | --- | --- |
+| 播放速度 | 没有 | 按钮条新增 `⏱ 1×`，面板里 9 档预设（0.5×–3×），选中立即生效 |
+| 固定速度 | 没有 | 面板里「固定速度」开关：站点重置速度、换源、新视频播放都会拉回选定速度；按站点记在 `localStorage`（`CFG.rememberSpeed`） |
+| 状态显示 | — | 速度按钮实时显示当前倍速，固定时变蓝 + 🔒；站点自己改速度时按钮也跟着变 |
+| 面板交互 | — | 开着时不自动收起；点外面 / 按 `Esc` 先关面板（不触发全屏）；靠近视口底部自动向上弹 |
+| 监听 | — | `ratechange` / `play` / `loadedmetadata` 等媒体事件捕获 + Shadow DOM 里直接挂到 `<video>`；`ratechange` 反复抢速度有防死循环保护 |
+| 测试 | 34 个断言 | 46 个（新增调速、固定、跨页面记忆、取消固定、Esc 关面板） |
+
+</details>
+
+<details>
+<summary><b>🔧 2.8 相对 2.7 改了什么</b></summary>
+
+| 项 | 2.7 | 2.8 |
+| --- | --- | --- |
+| 播放快捷键 | 只有 `Esc` / `F2` | 新增 YouTube 风格快捷键：空格/K 播放暂停、J/L ±10 秒、←/→ ±5 秒、↑/↓ 音量、M 静音、0–9 跳百分比、,/. 逐帧、`?` 帮助 |
+| 速度快捷键 | 只能点面板 | `Shift+,` / `Shift+.`（`<` / `>`）按 `CFG.speeds` 降 / 升一档；固定速度开着时改固定目标并保存，站点重置仍会被拉回 |
+| 放行规则 | — | 输入框 / 可选区、输入法组字、Ctrl/⌘/Alt 组合键、弹层菜单、没有大视频、焦点在按钮等控件上按空格，全部不拦；长按只算一次 |
+| 键位覆盖 | — | `F` / `T` / `C` / `I` / `Shift+N/P` 等站点私有键交给站点；脚本自己的按钮条不再被 `overlayOpen()` 当成站点弹层 |
+| 测试 | 46 个断言 | 62 个（新增 16 个快捷键断言；测试 server 补了 Range 请求支持视频 seek） |
 
 </details>
 

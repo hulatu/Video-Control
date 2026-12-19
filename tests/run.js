@@ -47,6 +47,34 @@ const server = http.createServer(async (req, res) => {
   if (name === "trusted-types.html") {
     headers["content-security-policy"] = "require-trusted-types-for 'script'";
   }
+  headers["accept-ranges"] = "bytes";
+  // v2.8：视频要支持 Range 请求才能正常 seek（逐帧 / 进度快捷键测试依赖）
+  const range = req.headers.range;
+  if (range) {
+    const m = /^bytes=(\d*)-(\d*)$/.exec(range);
+    if (m) {
+      let start, end;
+      if (!m[1] && m[2]) {
+        const suffix = parseInt(m[2], 10);
+        start = Math.max(0, data.length - suffix);
+        end = data.length - 1;
+      } else {
+        start = m[1] ? parseInt(m[1], 10) : 0;
+        end = m[2] ? parseInt(m[2], 10) : data.length - 1;
+      }
+      end = Math.min(end, data.length - 1);
+      if (start > end || start >= data.length) {
+        res.writeHead(416, { "content-range": `bytes */${data.length}` });
+        res.end();
+        return;
+      }
+      headers["content-range"] = `bytes ${start}-${end}/${data.length}`;
+      headers["content-length"] = String(end - start + 1);
+      res.writeHead(206, headers);
+      res.end(data.subarray(start, end + 1));
+      return;
+    }
+  }
   res.writeHead(200, headers);
   res.end(data);
 });
@@ -90,6 +118,16 @@ async function press(key) {
     window.dispatchEvent(new KeyboardEvent("keyup", opts));
   }, key);
   await page.waitForTimeout(500);
+}
+
+// v2.8：合成任意按键，返回脚本是否拦下了它（preventDefault）
+async function key(opts, wait = 100) {
+  const prevented = await page.evaluate((opts) => {
+    const e = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...opts });
+    return !window.dispatchEvent(e);
+  }, opts);
+  await page.waitForTimeout(wait);
+  return prevented;
 }
 
 const state = () => page.evaluate(() => ({
@@ -344,6 +382,323 @@ try {
     fb: document.body.classList.contains("mv-fallback-active")
   }));
   check("不会点到脚本自己的按钮", self.clicks === 0 && self.fb, self);
+
+  /* 13. 播放速度：调速 / 固定速度 / 记忆 / Esc 关面板 */
+  await page.evaluate(() => { try { localStorage.removeItem("mvfs:speed:v1"); } catch (_) {} });
+  await open("fallback.html");
+  await page.mouse.move(450, 250);
+  await page.waitForTimeout(350);
+  const speedBtnState = await page.evaluate(() => {
+    const r = document.getElementById("mvfs-ui")?.shadowRoot;
+    const btn = r?.querySelector('[data-act="speed"]');
+    return btn ? { text: btn.textContent, locked: btn.dataset.locked } : null;
+  });
+  check("速度按钮：视频上浮出并显示当前速度",
+    speedBtnState && speedBtnState.text.includes("1×") && speedBtnState.locked === "false", speedBtnState);
+
+  const pickSpeed = await page.evaluate(async () => {
+    const r = document.getElementById("mvfs-ui").shadowRoot;
+    const btn = r.querySelector('[data-act="speed"]');
+    btn.click();
+    const panel = r.querySelector(".panel");
+    const open = panel.classList.contains("open");
+    const chip = r.querySelector('.chip[data-rate="1.5"]');
+    chip.click();
+    await new Promise((res) => setTimeout(res, 150));
+    return {
+      open,
+      rate: document.querySelector("video").playbackRate,
+      label: btn.textContent,
+      expanded: btn.getAttribute("aria-expanded"),
+      chipOn: chip.classList.contains("on"),
+      chipPressed: chip.getAttribute("aria-pressed"),
+      toast: document.getElementById("mvfs-toast")?.shadowRoot?.querySelector(".t")?.textContent
+    };
+  });
+  check("调速：打开面板并点 1.5×",
+    pickSpeed.open && pickSpeed.expanded === "true" && Math.abs(pickSpeed.rate - 1.5) < 0.001, pickSpeed);
+  check("调速：按钮和预设项跟着更新",
+    pickSpeed.label.includes("1.5×") && pickSpeed.chipOn && pickSpeed.chipPressed === "true", pickSpeed);
+  check("调速：toast 提示播放速度", pickSpeed.toast === "播放速度 1.5×", pickSpeed);
+
+  const unlockedRate = await page.evaluate(async () => {
+    const v = document.querySelector("video");
+    v.playbackRate = 1;
+    await new Promise((res) => setTimeout(res, 120));
+    return v.playbackRate;
+  });
+  check("未固定：站点改回 1× 不拦截", Math.abs(unlockedRate - 1) < 0.001, unlockedRate);
+
+  const lockedState = await page.evaluate(async () => {
+    const r = document.getElementById("mvfs-ui").shadowRoot;
+    const v = document.querySelector("video");
+    r.querySelector('.chip[data-rate="1.5"]').click(); // 调回 1.5×
+    const lockBtn = r.querySelector(".lock-btn");
+    lockBtn.click();
+    await new Promise((res) => setTimeout(res, 150));
+    const afterLock = {
+      rate: v.playbackRate,
+      pressed: lockBtn.getAttribute("aria-pressed"),
+      text: lockBtn.textContent,
+      btnLocked: r.querySelector('[data-act="speed"]').dataset.locked,
+      stored: localStorage.getItem("mvfs:speed:v1")
+    };
+    // 站点把当前视频改回 1×
+    v.playbackRate = 1;
+    await new Promise((res) => setTimeout(res, 120));
+    const afterReset = v.playbackRate;
+    // 新出现的视频开始播放
+    const v2 = document.createElement("video");
+    document.body.appendChild(v2);
+    v2.dispatchEvent(new Event("play"));
+    await new Promise((res) => setTimeout(res, 50));
+    const afterNew = v2.playbackRate;
+    v2.remove();
+    return { afterLock, afterReset, afterNew };
+  });
+  check("固定速度：按钮高亮 + 状态写入",
+    Math.abs(lockedState.afterLock.rate - 1.5) < 0.001 &&
+    lockedState.afterLock.pressed === "true" &&
+    lockedState.afterLock.text.includes("已固定") &&
+    lockedState.afterLock.btnLocked === "true" &&
+    !!lockedState.afterLock.stored,
+    lockedState.afterLock);
+  check("固定速度：站点重置速度后自动拉回", Math.abs(lockedState.afterReset - 1.5) < 0.001, lockedState.afterReset);
+  check("固定速度：新视频播放时套用", Math.abs(lockedState.afterNew - 1.5) < 0.001, lockedState.afterNew);
+
+  // 重新打开页面：固定速度按站点记住
+  await open("fallback.html");
+  const restored = await page.evaluate(() => ({
+    rate: document.querySelector("video").playbackRate
+  }));
+  check("固定速度：重新打开页面仍保持", Math.abs(restored.rate - 1.5) < 0.001, restored);
+
+  await page.mouse.move(450, 250);
+  await page.waitForTimeout(350);
+  const restoredUi = await page.evaluate(async () => {
+    const r = document.getElementById("mvfs-ui").shadowRoot;
+    const btn = r.querySelector('[data-act="speed"]');
+    const before = { label: btn.textContent, locked: btn.dataset.locked };
+    r.querySelector('[data-act="speed"]').click();
+    const lockBtn = r.querySelector(".lock-btn");
+    lockBtn.click(); // 取消固定
+    await new Promise((res) => setTimeout(res, 100));
+    const v = document.querySelector("video");
+    v.playbackRate = 1;
+    await new Promise((res) => setTimeout(res, 120));
+    return {
+      before,
+      afterLocked: btn.dataset.locked,
+      pressed: lockBtn.getAttribute("aria-pressed"),
+      rate: v.playbackRate,
+      toast: document.getElementById("mvfs-toast")?.shadowRoot?.querySelector(".t")?.textContent
+    };
+  });
+  check("固定速度：重开后 UI 显示已固定",
+    restoredUi.before.label.includes("1.5×") && restoredUi.before.locked === "true", restoredUi.before);
+  check("取消固定：不再拦截站点改速度",
+    restoredUi.afterLocked === "false" && restoredUi.pressed === "false" &&
+    Math.abs(restoredUi.rate - 1) < 0.001 && restoredUi.toast === "已取消固定速度", restoredUi);
+
+  // Esc 先关速度面板，不全屏
+  await page.evaluate(() => { try { localStorage.removeItem("mvfs:speed:v1"); } catch (_) {} });
+  await open("fallback.html");
+  await page.mouse.move(450, 250);
+  await page.waitForTimeout(350);
+  await page.evaluate(() => {
+    const r = document.getElementById("mvfs-ui").shadowRoot;
+    r.querySelector('[data-act="speed"]').click();
+  });
+  await press("Escape");
+  const escPanel = await page.evaluate(() => {
+    const r = document.getElementById("mvfs-ui").shadowRoot;
+    return {
+      open: r.querySelector(".panel").classList.contains("open"),
+      fb: document.body.classList.contains("mv-fallback-active")
+    };
+  });
+  check("Esc 先关速度面板，不触发全屏", !escPanel.open && !escPanel.fb, escPanel);
+
+  /* 14. YouTube 风格播放快捷键 */
+  await page.evaluate(() => { try { localStorage.removeItem("mvfs:speed:v1"); } catch (_) {} });
+  await open("video-pip.html");
+  // 等视频元数据就绪并先暂停
+  await page.evaluate(() => new Promise((res) => {
+    const v = document.querySelector("video");
+    v.pause();
+    v.currentTime = 0;
+    if (v.readyState >= 1) return res();
+    v.addEventListener("loadedmetadata", res, { once: true });
+    setTimeout(res, 2000);
+  }));
+  await page.waitForTimeout(150);
+
+  // K 播放 / 暂停
+  let keyPrevented = await key({ key: "k", code: "KeyK" });
+  let shortState = await page.evaluate(() => ({
+    paused: document.querySelector("video").paused,
+    toast: document.getElementById("mvfs-toast")?.shadowRoot?.querySelector(".t")?.textContent
+  }));
+  check("快捷键 K：播放并拦下按键", keyPrevented && !shortState.paused, { keyPrevented, ...shortState });
+
+  keyPrevented = await key({ key: "k", code: "KeyK" });
+  shortState = await page.evaluate(() => ({
+    paused: document.querySelector("video").paused,
+    toast: document.getElementById("mvfs-toast")?.shadowRoot?.querySelector(".t")?.textContent
+  }));
+  check("快捷键 K：暂停并拦下按键", keyPrevented && shortState.paused && shortState.toast === "已暂停", { keyPrevented, ...shortState });
+
+  // J / L ±10 秒（3 秒视频，验证夹紧）与方向键 ±5 秒
+  const seekJ = await page.evaluate(async () => {
+    const v = document.querySelector("video");
+    v.pause();
+    v.currentTime = 1;
+    return new Promise((res) => setTimeout(() => res(v.currentTime), 100));
+  });
+  await key({ key: "l", code: "KeyL" });
+  const afterL = await page.evaluate(() => ({
+    t: document.querySelector("video").currentTime,
+    dur: document.querySelector("video").duration,
+    toast: document.getElementById("mvfs-toast")?.shadowRoot?.querySelector(".t")?.textContent
+  }));
+  check("快捷键 L：快进 10 秒并夹到片尾", afterL.toast === "快进 10 秒" && Math.abs(afterL.t - afterL.dur) < 0.15, { seekJ, afterL });
+
+  await key({ key: "j", code: "KeyJ" });
+  const afterJ = await page.evaluate(() => ({
+    t: document.querySelector("video").currentTime,
+    toast: document.getElementById("mvfs-toast")?.shadowRoot?.querySelector(".t")?.textContent
+  }));
+  check("快捷键 J：快退 10 秒并夹到片头", afterJ.toast === "快退 10 秒" && afterJ.t < 0.15, afterJ);
+
+  await key({ key: "ArrowRight", code: "ArrowRight" });
+  const afterRight = await page.evaluate(() => ({
+    t: document.querySelector("video").currentTime,
+    dur: document.querySelector("video").duration,
+    toast: document.getElementById("mvfs-toast")?.shadowRoot?.querySelector(".t")?.textContent
+  }));
+  check("快捷键 →：前进 5 秒", afterRight.toast === "快进 5 秒" && Math.abs(afterRight.t - afterRight.dur) < 0.15, afterRight);
+
+  // 0-9 跳到百分比
+  await key({ key: "1", code: "Digit1" });
+  const afterDigit = await page.evaluate(() => ({
+    t: document.querySelector("video").currentTime,
+    dur: document.querySelector("video").duration,
+    toast: document.getElementById("mvfs-toast")?.shadowRoot?.querySelector(".t")?.textContent
+  }));
+  check("快捷键 1：跳到 10%", afterDigit.toast === "跳转到 10%" && Math.abs(afterDigit.t - afterDigit.dur * 0.1) < 0.15, afterDigit);
+
+  // 音量 / 静音
+  const vol = await page.evaluate(async () => {
+    const v = document.querySelector("video");
+    v.volume = 0.5;
+    v.muted = false;
+  });
+  await key({ key: "ArrowUp", code: "ArrowUp" });
+  const afterVolUp = await page.evaluate(() => ({
+    vol: document.querySelector("video").volume,
+    toast: document.getElementById("mvfs-toast")?.shadowRoot?.querySelector(".t")?.textContent
+  }));
+  check("快捷键 ↑：音量 +5%", Math.abs(afterVolUp.vol - 0.55) < 0.001 && afterVolUp.toast === "音量 55%", afterVolUp);
+
+  await key({ key: "m", code: "KeyM" });
+  let muted = await page.evaluate(() => ({
+    muted: document.querySelector("video").muted,
+    toast: document.getElementById("mvfs-toast")?.shadowRoot?.querySelector(".t")?.textContent
+  }));
+  check("快捷键 M：静音", muted.muted && muted.toast === "已静音", muted);
+  await key({ key: "ArrowUp", code: "ArrowUp" });
+  muted = await page.evaluate(() => ({
+    muted: document.querySelector("video").muted,
+    vol: document.querySelector("video").volume
+  }));
+  check("快捷键 ↑：静音时自动取消静音", !muted.muted && Math.abs(muted.vol - 0.6) < 0.001, muted);
+
+  // 逐帧（暂停时）
+  await page.evaluate(() => {
+    const v = document.querySelector("video");
+    v.pause();
+    v.currentTime = 1;
+  });
+  await page.waitForTimeout(120);
+  await key({ key: ".", code: "Period" });
+  const frameNext = await page.evaluate(() => ({
+    t: document.querySelector("video").currentTime,
+    toast: document.getElementById("mvfs-toast")?.shadowRoot?.querySelector(".t")?.textContent
+  }));
+  check("快捷键 .：下一帧", frameNext.toast === "下一帧" && Math.abs(frameNext.t - (1 + 1 / 30)) < 0.06, frameNext);
+
+  // Shift+. / Shift+, 调速（走 v2.7 的速度系统）
+  await key({ key: ">", code: "Period", shiftKey: true });
+  await key({ key: ">", code: "Period", shiftKey: true });
+  const speedUp = await page.evaluate(() => ({
+    rate: document.querySelector("video").playbackRate,
+    toast: document.getElementById("mvfs-toast")?.shadowRoot?.querySelector(".t")?.textContent
+  }));
+  check("快捷键 Shift+.,：1× → 1.25× → 1.5×", Math.abs(speedUp.rate - 1.5) < 0.001 && speedUp.toast === "播放速度 1.5×", speedUp);
+
+  // 固定速度后按 Shift+,：改的是固定目标，并继续拦住站点重置
+  await page.evaluate(() => {
+    // 前面的快捷键 toast 已经挂载了 UI；直接点面板里的固定按钮
+    document.getElementById("mvfs-ui").shadowRoot.querySelector(".lock-btn").click();
+  });
+  const lockedNow = await page.evaluate(() => ({
+    pressed: document.getElementById("mvfs-ui").shadowRoot.querySelector(".lock-btn").getAttribute("aria-pressed"),
+    rate: document.querySelector("video").playbackRate
+  }));
+  check("固定速度（快捷键前）：已固定 1.5×", lockedNow.pressed === "true" && Math.abs(lockedNow.rate - 1.5) < 0.001, lockedNow);
+  await key({ key: "<", code: "Comma", shiftKey: true });
+  const speedDownLocked = await page.evaluate(async () => {
+    const v = document.querySelector("video");
+    const rate = v.playbackRate;
+    v.playbackRate = 1; // 模拟站点重置
+    await new Promise((res) => setTimeout(res, 120));
+    return {
+      rate,
+      afterReset: v.playbackRate,
+      locked: document.getElementById("mvfs-ui").shadowRoot.querySelector(".lock-btn").getAttribute("aria-pressed"),
+      toast: document.getElementById("mvfs-toast")?.shadowRoot?.querySelector(".t")?.textContent
+    };
+  });
+  check("快捷键 Shift+,：固定状态下改目标并继续锁住",
+    Math.abs(speedDownLocked.rate - 1.25) < 0.001 &&
+    Math.abs(speedDownLocked.afterReset - 1.25) < 0.001 &&
+    speedDownLocked.locked === "true" &&
+    speedDownLocked.toast === "已固定速度 1.25×",
+    speedDownLocked);
+  await page.evaluate(() => { try { localStorage.removeItem("mvfs:speed:v1"); } catch (_) {} });
+
+  // ? 帮助
+  await key({ key: "?", code: "Slash", shiftKey: true });
+  const helpToast = await page.evaluate(() => document.getElementById("mvfs-toast")?.shadowRoot?.querySelector(".t")?.textContent || "");
+  check("快捷键 ?：显示帮助", helpToast.includes("Shift + , / . 调速"), helpToast);
+
+  // 输入框里 / 带修饰键 / 焦点在按钮上按空格：不拦
+  const guards = await page.evaluate(() => {
+    const fire = (opts) => !window.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...opts }));
+    const v = document.querySelector("video");
+    v.pause();
+    const input = document.createElement("input");
+    document.body.appendChild(input);
+    input.focus();
+    const inInput = fire({ key: "k", code: "KeyK" });
+    input.remove();
+    document.body.focus();
+    const ctrlK = fire({ key: "k", code: "KeyK", ctrlKey: true });
+    const btn = document.createElement("button");
+    btn.textContent = "btn";
+    document.body.appendChild(btn);
+    btn.focus();
+    const spaceOnBtn = fire({ key: " ", code: "Space" });
+    btn.remove();
+    return { inInput, ctrlK, spaceOnBtn, paused: v.paused };
+  });
+  check("快捷键：输入框 / Ctrl+K / 按钮上的空格都不拦",
+    !guards.inInput && !guards.ctrlK && !guards.spaceOnBtn && guards.paused, guards);
+
+  // 没有视频的页面：快捷键原样放行
+  await open("no-video.html");
+  const noVideoKey = await key({ key: "k", code: "KeyK" });
+  check("快捷键：没有视频的页面不拦", !noVideoKey, noVideoKey);
 
 } finally {
   console.log(`\n${pass} passed, ${fail} failed`);

@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         视频网页全屏 / 画中画
 // @namespace    https://github.com/hulatu/Video-Fullscreen
-// @version      2.6.0
-// @description  按 Esc 一键网页全屏（优先触发 B站 / YouTube / 斗鱼 / 虎牙 / 腾讯视频 / 爱奇艺 / Twitch / 西瓜视频 的原生按钮，其他站点再按 aria / title 里的「网页全屏 / 影院模式」找按钮，最后才走 CSS 兜底），按 F2 无边框画中画；鼠标移到视频上会在右上角浮出两个按钮
+// @version      2.8.0
+// @description  按 Esc 一键网页全屏（优先触发 B站 / YouTube / 斗鱼 / 虎牙 / 腾讯视频 / 爱奇艺 / Twitch / 西瓜视频 的原生按钮，其他站点再按 aria / title 里的「网页全屏 / 影院模式」找按钮，最后才走 CSS 兜底），按 F2 无边框画中画；鼠标移到视频上会在右上角浮出按钮，可调播放速度并固定速度；支持 YouTube 风格播放快捷键（空格/K、J/L、方向键、M、0-9、,/.、Shift+,/. 调速）
 // @author       hulatu
 // @homepageURL  https://github.com/hulatu/Video-Fullscreen
 // @supportURL   https://github.com/hulatu/Video-Fullscreen/issues
@@ -39,6 +39,15 @@
     preferContainer: true,
     // v2.6：这些域上完全不接管（支持子域，例如 'example.com' 也匹配 'www.example.com'）
     disabledHosts: [],
+    // v2.7：播放速度菜单里的预设倍速
+    speeds:       [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3],
+    // v2.7：打开「固定速度」后按站点记住（localStorage），重新打开页面仍保持
+    rememberSpeed: true,
+    // v2.8：YouTube 风格的播放快捷键（空格/K 播放暂停、J/L ±10 秒、方向键、M 静音、
+    // 0-9 跳到百分比、,/. 逐帧、Shift+,/. 调速、? 查看帮助）；不需要就设 false
+    shortcuts:    true,
+    // v2.8：逐帧步长（秒）；浏览器拿不到视频帧率，默认按 30fps 估算
+    frameStep:    1 / 30,
     zIndex:       2147483000  // 不用 2147483647，给站点自己的弹层留一格
   };
 
@@ -201,6 +210,310 @@
   }
 
   /* ================================================================
+     v2.7：播放速度 —— 调速 + 固定速度
+     —— 「固定速度」打开后，视频被站点改回 1×、换源、新视频开始播放，
+        都会立刻改回选定的速度；按站点记在 localStorage 里（CFG.rememberSpeed）
+     ================================================================ */
+  const SPEED_KEY = 'mvfs:speed:v1';
+  const SPEED_MIN = 0.25;
+  const SPEED_MAX = 4;
+
+  const clampRate = (r) => {
+    r = Number(r);
+    if (!Number.isFinite(r)) return 1;
+    return Math.min(SPEED_MAX, Math.max(SPEED_MIN, r));
+  };
+
+  // 1.5× / 0.75× / 1×（最多两位小数，去掉多余的 0）
+  const fmtRate = (r) => `${Math.round(clampRate(r) * 100) / 100}×`;
+
+  function loadSpeedPref() {
+    if (!CFG.rememberSpeed) return null;
+    try {
+      const raw = localStorage.getItem(SPEED_KEY);
+      if (!raw) return null;
+      const o = JSON.parse(raw);
+      if (!o || typeof o !== 'object' || !o.locked) return null;
+      return { rate: clampRate(o.rate), locked: true };
+    } catch (_) { return null; }
+  }
+
+  function saveSpeedPref() {
+    if (!CFG.rememberSpeed) return;
+    try {
+      localStorage.setItem(SPEED_KEY, JSON.stringify({ rate: speed.rate, locked: speed.locked }));
+    } catch (_) {}
+  }
+
+  const speed = SITE_DISABLED ? { rate: 1, locked: false } : (loadSpeedPref() || { rate: 1, locked: false });
+  let speedPanelOpen = false;
+  let lastDeepEnforce = 0;
+
+  const watchedVideos = new WeakSet();
+  const VIDEO_EVENTS = ['ratechange', 'play', 'playing', 'loadedmetadata', 'loadeddata', 'canplay', 'loadstart', 'emptied'];
+  const rateGuard = new WeakMap();
+
+  function applyRate(video, rate) {
+    if (!video || video.tagName !== 'VIDEO') return;
+    try { video.defaultPlaybackRate = rate; } catch (_) {}
+    try { video.playbackRate = rate; } catch (_) {}
+  }
+
+  // 固定速度时把视频拉回目标速度。带防死循环保护：站点如果自己在 ratechange 里
+  // 反复改回去，一秒内最多纠正 30 次，不会把页面卡死
+  function enforceRate(video) {
+    if (!speed.locked || !video || video.tagName !== 'VIDEO') return;
+    if (Math.abs(video.playbackRate - speed.rate) < 0.001) return;
+    const now = performance.now();
+    let g = rateGuard.get(video);
+    if (!g || now - g.t > 1000) g = { t: now, n: 0 };
+    if (g.n >= 30) return;
+    g.n++;
+    rateGuard.set(video, g);
+    applyRate(video, speed.rate);
+  }
+
+  // 直接挂在 video 上的监听：Shadow DOM 里的媒体事件不冒泡，document 上抓不到
+  function watchVideo(video) {
+    if (!video || video.tagName !== 'VIDEO' || watchedVideos.has(video)) return;
+    watchedVideos.add(video);
+    for (const ev of VIDEO_EVENTS) {
+      video.addEventListener(ev, () => {
+        if (speed.locked) enforceRate(video);
+        if (video === state.video && host.style.visibility === 'visible') syncSpeedUI(video);
+      });
+    }
+  }
+
+  function enforceAllVideos() {
+    if (!speed.locked) return;
+    let list = [];
+    try { list = deepQueryAll('video'); } catch (_) {}
+    for (const v of list) {
+      watchVideo(v);
+      enforceRate(v);
+    }
+  }
+
+  function syncSpeedUI(video) {
+    const v = video || currentVideo();
+    let rate = speed.rate;
+    if (!speed.locked && v && Number.isFinite(v.playbackRate) && v.playbackRate > 0) rate = v.playbackRate;
+
+    speedTxt.textContent = fmtRate(rate);
+    speedIco.textContent = speed.locked ? '🔒' : '⏱';
+    speedBtn.dataset.locked = speed.locked ? 'true' : 'false';
+    speedBtn.setAttribute('aria-expanded', speedPanelOpen ? 'true' : 'false');
+    speedBtn.title = speed.locked
+      ? `播放速度 ${fmtRate(rate)}（已固定，点击修改）`
+      : `播放速度 ${fmtRate(rate)}（点击修改）`;
+
+    for (const chip of speedChips) {
+      const on = Math.abs(Number(chip.dataset.rate) - rate) < 0.001;
+      chip.classList.toggle('on', on);
+      chip.setAttribute('aria-pressed', on ? 'true' : 'false');
+    }
+    lockBtn.setAttribute('aria-pressed', speed.locked ? 'true' : 'false');
+    lockIco.textContent = speed.locked ? '🔒' : '🔓';
+    lockTxt.textContent = speed.locked ? '已固定' : '固定速度';
+
+    state.hostWidth = 0;
+    if (state.video && host.style.visibility === 'visible') place(state.video);
+  }
+
+  function setSpeed(rate) {
+    rate = clampRate(rate);
+    speed.rate = rate;
+    const video = currentVideo();
+    if (video) applyRate(video, rate);
+    if (speed.locked) {
+      saveSpeedPref();
+      enforceAllVideos();
+    }
+    syncSpeedUI(video);
+    toast(speed.locked ? `已固定速度 ${fmtRate(rate)}` : `播放速度 ${fmtRate(rate)}`);
+  }
+
+  function toggleSpeedLock() {
+    speed.locked = !speed.locked;
+    if (speed.locked) {
+      const video = currentVideo();
+      // 以当前画面上的实际速度为准（可能刚被站点自己的菜单改过）
+      if (video && Number.isFinite(video.playbackRate) && video.playbackRate > 0) {
+        speed.rate = clampRate(video.playbackRate);
+      }
+      enforceAllVideos();
+    }
+    saveSpeedPref();
+    syncSpeedUI(currentVideo());
+    toast(speed.locked ? `已固定速度 ${fmtRate(speed.rate)}` : '已取消固定速度');
+  }
+
+  function positionSpeedPanel() {
+    if (!speedPanelOpen) return;
+    speedPanel.classList.remove('up');
+    speedPanel.style.left = '';
+    speedPanel.style.right = '';
+    const hr = host.getBoundingClientRect();
+    const pr = speedPanel.getBoundingClientRect();
+    // 下面放不下、上面有空间，就往上弹
+    if (hr.bottom + 6 + pr.height > innerHeight - 8 && hr.top - 6 - pr.height > 8) {
+      speedPanel.classList.add('up');
+    }
+    // 靠近视口左侧时，右对齐会冲出屏幕，改成左对齐
+    if (hr.right - pr.width < 8) {
+      speedPanel.style.right = 'auto';
+      speedPanel.style.left = '0';
+    }
+  }
+
+  function openSpeedPanel() {
+    speedPanelOpen = true;
+    speedPanel.classList.add('open');
+    syncSpeedUI(currentVideo());
+    positionSpeedPanel();
+    // 面板开着时不自动收起，等用户选完 / 点外面 / 按 Esc
+    clearTimeout(state.hideTimer);
+  }
+
+  function closeSpeedPanel(scheduleHide) {
+    if (!speedPanelOpen) return;
+    speedPanelOpen = false;
+    speedPanel.classList.remove('open', 'up');
+    speedPanel.style.left = '';
+    speedPanel.style.right = '';
+    speedBtn.setAttribute('aria-expanded', 'false');
+    if (scheduleHide && host.style.visibility === 'visible') {
+      clearTimeout(state.hideTimer);
+      state.hideTimer = setTimeout(hideBar, CFG.uiHideDelay);
+    }
+  }
+
+  /* ================================================================
+     v2.8：YouTube 风格播放快捷键
+     —— 只在页面有「像样的视频」时接管；输入框、输入法组字、弹层菜单、
+        带 Ctrl/⌘/Alt 的组合键一律放行。空格在焦点位于按钮/链接等控件上时也放行
+     ================================================================ */
+  const INTERACTIVE_SEL = 'button, a[href], summary, input, select, textarea, [role="button"], [role="link"], [role="menuitem"], [role="checkbox"], [role="radio"], [role="switch"], [role="option"], [role="tab"], [contenteditable=""], [contenteditable="true"]';
+
+  function isInteractive(el) {
+    return !!el && typeof el.closest === 'function' && !!el.closest(INTERACTIVE_SEL);
+  }
+
+  function togglePlay(video) {
+    if (video.paused || video.ended) {
+      toast('播放');
+      const p = video.play();
+      if (p && typeof p.catch === 'function') p.catch(() => toast('这个视频没法播放'));
+    } else {
+      video.pause();
+      toast('已暂停');
+    }
+  }
+
+  function seekBy(video, delta, label) {
+    let target = (video.currentTime || 0) + delta;
+    const d = video.duration;
+    if (Number.isFinite(d) && d > 0) target = Math.min(d, Math.max(0, target));
+    else target = Math.max(0, target);
+    try { video.currentTime = target; } catch (_) { return false; }
+    toast(label);
+    return true;
+  }
+
+  function seekPercent(video, pct) {
+    const d = video.duration;
+    if (!Number.isFinite(d) || d <= 0) return false;
+    try { video.currentTime = d * pct; } catch (_) { return false; }
+    toast(`跳转到 ${Math.round(pct * 100)}%`);
+    return true;
+  }
+
+  function changeVolume(video, delta) {
+    const next = Math.round(Math.min(1, Math.max(0, video.volume + delta)) * 100) / 100;
+    try { video.volume = next; } catch (_) { return; }
+    if (delta > 0 && video.muted) video.muted = false;
+    toast(`音量 ${Math.round(next * 100)}%`);
+  }
+
+  function toggleMute(video) {
+    video.muted = !video.muted;
+    toast(video.muted ? '已静音' : '取消静音');
+  }
+
+  function stepFrame(video, dir) {
+    const step = CFG.frameStep > 0 ? CFG.frameStep : 1 / 30;
+    const target = Math.max(0, (video.currentTime || 0) + dir * step);
+    try { video.currentTime = target; } catch (_) { return false; }
+    toast(dir < 0 ? '上一帧' : '下一帧');
+    return true;
+  }
+
+  // Shift+, / Shift+. 在 CFG.speeds 里往下一档 / 上一档；固定速度开着时改的是固定目标
+  function stepSpeed(video, dir) {
+    const presets = (CFG.speeds && CFG.speeds.length ? CFG.speeds : [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3])
+      .map(clampRate).sort((a, b) => a - b);
+    const cur = speed.locked
+      ? speed.rate
+      : (Number.isFinite(video.playbackRate) && video.playbackRate > 0 ? video.playbackRate : speed.rate);
+    let next;
+    if (dir > 0) {
+      next = presets.find((r) => r > cur + 0.001);
+      if (next === undefined) next = presets[presets.length - 1];
+    } else {
+      next = [...presets].reverse().find((r) => r < cur - 0.001);
+      if (next === undefined) next = presets[0];
+    }
+    setSpeed(next);
+  }
+
+  function showShortcutHelp() {
+    toast('空格 / K 播放暂停 · J / L ±10 秒 · ← / → ±5 秒\n↑ / ↓ 音量 · M 静音 · 0–9 跳到百分比\n, / . 逐帧（暂停时） · Shift + , / . 调速');
+  }
+
+  // 返回 true = 这个键脚本处理了（调用方 preventDefault + 吞掉）
+  function doVideoShortcut(e) {
+    if (e.ctrlKey || e.metaKey || e.altKey) return false;
+    const video = currentVideo();
+    if (!video) return false;
+
+    const key = e.key;
+    const code = e.code || '';
+    const lower = key.length === 1 ? key.toLowerCase() : key;
+    const isComma = code === 'Comma' || key === ',' || key === '<';
+    const isPeriod = code === 'Period' || key === '.' || key === '>';
+
+    if (e.shiftKey) {
+      if (isComma) { stepSpeed(video, -1); return true; }
+      if (isPeriod) { stepSpeed(video, 1); return true; }
+      if (key === '?') { showShortcutHelp(); return true; }
+      return false;
+    }
+
+    if (lower === ' ' || code === 'Space' || lower === 'k') {
+      // 焦点在按钮 / 链接 / 复选框上时，空格应该激活那个控件，不该抢来播放
+      if ((lower === ' ' || code === 'Space') && isInteractive(deepActive())) return false;
+      togglePlay(video);
+      return true;
+    }
+    if (lower === 'j') { seekBy(video, -10, '快退 10 秒'); return true; }
+    if (lower === 'l') { seekBy(video, 10, '快进 10 秒'); return true; }
+    if (key === 'ArrowLeft') { seekBy(video, -5, '快退 5 秒'); return true; }
+    if (key === 'ArrowRight') { seekBy(video, 5, '快进 5 秒'); return true; }
+    if (key === 'ArrowUp') { changeVolume(video, 0.05); return true; }
+    if (key === 'ArrowDown') { changeVolume(video, -0.05); return true; }
+    if (lower === 'm') { toggleMute(video); return true; }
+    if (key.length === 1 && key >= '0' && key <= '9') {
+      return seekPercent(video, Number(key) / 10);
+    }
+    if (isComma || isPeriod) {
+      if (!video.paused) return false;
+      return stepFrame(video, isComma ? -1 : 1);
+    }
+    return false;
+  }
+
+  /* ================================================================
      工具
      ================================================================ */
   // v2.2：焦点在 Shadow DOM 里时，document.activeElement 只是外层宿主，要一层层钻进去
@@ -293,7 +606,9 @@
     if (topLayerOpen()) return true;
     if (anyShown('dialog[open], [aria-modal="true"], [role="alertdialog"]')) return true;
     const a = deepActive();
-    if (a && a !== document.body && a.closest) {
+    // v2.8：脚本自己的按钮条 / 速度面板不算站点的弹层（比如速度按钮带 aria-expanded）
+    const own = !!a && !!host.shadowRoot && host.shadowRoot.contains(a);
+    if (a && a !== document.body && a.closest && !own) {
       if (a.getAttribute('aria-expanded') === 'true') return true;
       if (a.closest('[role="dialog"], [role="menu"], [role="menubar"], [role="listbox"]')) return true;
     }
@@ -343,12 +658,14 @@
     // 普通 DOM 里已经有够大的视频，就不必扫 Shadow DOM
     const light = Array.from(document.querySelectorAll('video'));
     if (light.some((v) => bigEnough(v))) {
+      light.forEach(watchVideo);
       videoCache = light;
       videoCacheAt = now;
       return light;
     }
 
     const list = deepQueryAll('video');
+    list.forEach(watchVideo);
     videoCache = list;
     videoCacheAt = now;
     return list;
@@ -547,9 +864,76 @@
     button:active { transform: scale(.97); }
     button:focus-visible { outline: 2px solid #4c9aff; outline-offset: 2px; }
     .ico { font-size: 14px; line-height: 1; }
+    /* v2.7：固定速度时速度按钮高亮 */
+    .speed-btn[data-locked="true"] { background: rgba(39, 116, 216, .95); border-color: rgba(255, 255, 255, .55); }
+    /* v2.7：速度面板（absolute 定位，不撑大 host，按钮条位置不跳） */
+    .panel {
+      display: none;
+      position: absolute;
+      top: calc(100% + 6px);
+      right: 0;
+      box-sizing: border-box;
+      width: 244px;
+      padding: 10px;
+      border-radius: 10px;
+      background: rgba(28, 28, 30, .92);
+      border: 1px solid rgba(255, 255, 255, .16);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, .4);
+      -webkit-backdrop-filter: blur(10px);
+      backdrop-filter: blur(10px);
+      color: #fff;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", Roboto, sans-serif;
+    }
+    .panel.open { display: block; }
+    .panel.up { top: auto; bottom: calc(100% + 6px); }
+    .panel-title {
+      margin: 0 2px 7px;
+      font-size: 11px;
+      line-height: 1;
+      color: rgba(255, 255, 255, .6);
+      letter-spacing: .02em;
+    }
+    .speeds {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 6px;
+    }
+    .panel .chip,
+    .panel .lock-btn {
+      all: unset;
+      box-sizing: border-box;
+      display: block;
+      width: 100%;
+      padding: 8px 0;
+      border-radius: 6px;
+      background: rgba(255, 255, 255, .08);
+      border: 1px solid transparent;
+      color: #fff;
+      font-size: 12px;
+      line-height: 1;
+      text-align: center;
+      cursor: pointer;
+      transition: background .15s ease, border-color .15s ease, transform .12s ease;
+    }
+    .panel .chip:hover { background: rgba(255, 255, 255, .18); }
+    .panel .chip.on { background: rgba(39, 116, 216, .95); border-color: rgba(255, 255, 255, .45); }
+    .panel .lock-btn {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      margin-top: 8px;
+    }
+    .panel .lock-btn:hover { background: rgba(255, 255, 255, .18); }
+    .panel .lock-btn[aria-pressed="true"] { background: rgba(39, 116, 216, .95); border-color: rgba(255, 255, 255, .45); }
+    .panel .chip:active,
+    .panel .lock-btn:active { transform: scale(.97); }
+    .panel .chip:focus-visible,
+    .panel .lock-btn:focus-visible { outline: 2px solid #4c9aff; outline-offset: 2px; }
     /* v2.6：触屏加大点击区 */
     @media (pointer: coarse) {
       button { padding: 11px 15px; font-size: 14px; }
+      .panel .chip, .panel .lock-btn { padding: 11px 0; font-size: 13px; }
     }
     @media (prefers-reduced-motion: reduce) {
       :host, button { transition: none !important; }
@@ -592,8 +976,41 @@
   const bar = makeEl('div', { cls: 'bar' },
     mkBtn('fs', '⛶', '网页全屏', '网页全屏 / 退出（Esc）', 'Escape'),
     mkBtn('pip', '◱', '画中画', '画中画 / 退出（F2）', 'F2'));
+
+  // v2.7：速度按钮 + 展开面板（同样不使用 innerHTML）
+  const speedIco = makeEl('span', { cls: 'ico', 'aria-hidden': 'true', text: '⏱' });
+  const speedTxt = makeEl('span', { cls: 'txt', text: '1×' });
+  const speedBtn = makeEl('button', {
+    type: 'button', cls: 'speed-btn', 'data-act': 'speed', 'data-locked': 'false',
+    title: '播放速度（点击修改）', 'aria-haspopup': 'true', 'aria-expanded': 'false'
+  }, speedIco, speedTxt);
+  bar.append(speedBtn);
+
+  const speedPanel = makeEl('div', { cls: 'panel', role: 'group', 'aria-label': '播放速度' });
+  const speedGrid = makeEl('div', { cls: 'speeds' });
+  const speedChips = CFG.speeds.map((r) => {
+    const chip = makeEl('button', {
+      type: 'button', cls: 'chip', 'data-rate': String(r), 'aria-pressed': 'false'
+    }, fmtRate(r));
+    chip.addEventListener('click', () => setSpeed(r));
+    speedGrid.append(chip);
+    return chip;
+  });
+  const lockIco = makeEl('span', { cls: 'ico', 'aria-hidden': 'true', text: '🔓' });
+  const lockTxt = makeEl('span', { text: '固定速度' });
+  const lockBtn = makeEl('button', {
+    type: 'button', cls: 'lock-btn', 'aria-pressed': 'false',
+    title: '固定后：新视频、站点重置速度时自动保持这个速度'
+  }, lockIco, lockTxt);
+  lockBtn.addEventListener('click', toggleSpeedLock);
+  speedPanel.append(
+    makeEl('div', { cls: 'panel-title', text: '播放速度' }),
+    speedGrid,
+    lockBtn
+  );
+
   applyCSS(root, UI_CSS, 'data-mvfs');
-  root.append(bar);
+  root.append(bar, speedPanel);
 
   const fsBtn = root.querySelector('[data-act="fs"]');
   const pipBtn = root.querySelector('[data-act="pip"]');
@@ -676,9 +1093,16 @@
     host.style.left = `${Math.max(10, r.right - state.hostWidth - 20)}px`;
   }
 
+  function pointIn(el, x, y) {
+    const b = el.getBoundingClientRect();
+    return x >= b.left && x <= b.right && y >= b.top && y <= b.bottom;
+  }
+
   function showBar(video) {
     mountUI();
     syncFsLabel();
+    syncSpeedUI(video);
+    if (speed.locked) enforceRate(video);
     place(video);
     host.style.opacity = '1';
     host.style.visibility = 'visible';
@@ -688,6 +1112,7 @@
   }
 
   function hideBar() {
+    closeSpeedPanel(false);
     host.style.opacity = '0';
     host.style.visibility = 'hidden';
     host.style.pointerEvents = 'none';
@@ -991,15 +1416,16 @@
 
     const path = e.composedPath();
 
-    // 鼠标停在按钮条自己身上：续命，别让它在你正要点的瞬间消失。
+    // 鼠标停在按钮条自己（或展开的速度面板）身上：续命，别让它在你正要点的瞬间消失。
     // 这里用坐标判定而不是 path.includes(host)——document 层的监听拿到的
     // composedPath 里没有 Shadow 内部节点，靠 path 判断会永远失效。
     if (host.style.visibility === 'visible') {
-      const b = host.getBoundingClientRect();
-      if (e.clientX >= b.left && e.clientX <= b.right && e.clientY >= b.top && e.clientY <= b.bottom) {
+      const onBar = pointIn(host, e.clientX, e.clientY);
+      const onPanel = speedPanelOpen && pointIn(speedPanel, e.clientX, e.clientY);
+      if (onBar || onPanel) {
         lastMove = now;
         clearTimeout(state.hideTimer);
-        state.hideTimer = setTimeout(hideBar, CFG.uiHideDelay);
+        if (!speedPanelOpen) state.hideTimer = setTimeout(hideBar, CFG.uiHideDelay);
         return;
       }
     }
@@ -1008,6 +1434,7 @@
     if (!video || !bigEnough(video)) return;
 
     lastMove = now;
+    if (state.video !== video) closeSpeedPanel(false);
     state.video = video;
     showBar(video);
   }, { passive: true });
@@ -1020,6 +1447,11 @@
     state.video = video;
     showBar(video);
   }, { passive: true });
+
+  // v2.7：点面板外面就收起速度面板
+  document.addEventListener('pointerdown', (e) => {
+    if (speedPanelOpen && !e.composedPath().includes(host)) closeSpeedPanel(true);
+  }, true);
 
   // 滚动 / 缩放时按钮会跟丢，重新贴一次（不重置自动隐藏的计时）
   addEventListener('scroll', () => {
@@ -1057,14 +1489,32 @@
   }
 
   addEventListener('keydown', (e) => {
+    if (SITE_DISABLED) return;
+    // 输入法组字时：Esc 是「取消组字」，其他键也在输入法里，一律不碰
+    if (e.isComposing || e.keyCode === 229) return;
+
     const isEsc = e.key === 'Escape' || e.key === 'Esc' || e.keyCode === 27;
     const isF2 = e.key === 'F2' || e.keyCode === 113;
-    if (!isEsc && !isF2) return;
-    if (SITE_DISABLED) return;
 
-    // v2.2：带修饰键（⌘Esc、Ctrl+F2 …）是别的快捷键；输入法组字时 Esc 是「取消组字」
+    // v2.8：Esc / F2 之外的键走 YouTube 风格播放快捷键
+    if (!isEsc && !isF2) {
+      if (!CFG.shortcuts) return;
+      if (e.repeat) {
+        if (state.ownKey === e.key) swallow(e);
+        return;
+      }
+      state.ownKey = null;
+      if (isTyping(deepActive())) return;
+      if (overlayOpen()) return;
+      if (doVideoShortcut(e)) {
+        state.ownKey = e.key;
+        swallow(e);
+      }
+      return;
+    }
+
+    // v2.2：带修饰键（⌘Esc、Ctrl+F2 …）是别的快捷键
     if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
-    if (e.isComposing || e.keyCode === 229) return;
 
     // v2.2：长按时的自动重复。第一下是脚本处理的，后面的就吞掉 —— 否则会反复进出全屏，
     // 或者漏给站点、让站点自己的 Esc 把刚进的网页全屏又退掉；第一下不是脚本的，就原样放行
@@ -1077,6 +1527,14 @@
     // 在输入框 / 可编辑区域里：完全不插手，Esc 交给站点自己处理
     // （以前这里是「blur 掉输入框再吞掉按键」，会在写评论时莫名其妙丢失焦点）
     if (isTyping(deepActive())) return;
+
+    // v2.7：速度面板开着时，Esc 先关面板，不要顺手把视频全屏了
+    if (isEsc && speedPanelOpen) {
+      closeSpeedPanel(true);
+      state.ownKey = e.key;
+      swallow(e);
+      return;
+    }
 
     let handled;
     if (isEsc) {
@@ -1118,8 +1576,41 @@
      ================================================================ */
 
   // 点按钮（Shadow DOM 内的事件不会冒泡到页面，得在这里接）
-  fsBtn.addEventListener('click', () => doWebFullscreen());
-  pipBtn.addEventListener('click', () => doPiP());
+  fsBtn.addEventListener('click', () => { closeSpeedPanel(false); doWebFullscreen(); });
+  pipBtn.addEventListener('click', () => { closeSpeedPanel(false); doPiP(); });
+  speedBtn.addEventListener('click', () => {
+    if (speedPanelOpen) closeSpeedPanel(true);
+    else openSpeedPanel();
+  });
+
+  // v2.7：固定速度时，任何视频的速度/加载/播放事件都检查一遍。
+  // light DOM 由 document 捕获阶段兜底；Shadow DOM 的事件不冒出来，由 watchVideo 直接挂在元素上。
+  if (!SITE_DISABLED) {
+    const onMediaEvent = (e) => {
+      const t = e.target;
+      if (!t || t.nodeType !== 1) return;
+      if (t.tagName === 'VIDEO') {
+        watchVideo(t);
+        if (speed.locked) enforceRate(t);
+        if (t === state.video && host.style.visibility === 'visible') syncSpeedUI(t);
+      } else if (speed.locked && t.shadowRoot) {
+        // e.target 被重定向成 Shadow host：节流扫一次里面的视频
+        const now = performance.now();
+        if (now - lastDeepEnforce > 250) {
+          lastDeepEnforce = now;
+          enforceAllVideos();
+        }
+      }
+    };
+    for (const ev of VIDEO_EVENTS) document.addEventListener(ev, onMediaEvent, true);
+
+    if (speed.locked) {
+      const kick = () => enforceAllVideos();
+      if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', kick, { once: true });
+      else kick();
+      addEventListener('load', kick, { once: true });
+    }
+  }
 
   // v2.5：初始化全部完成后再置位。以前在开头就置 true，
   // 任何初始化异常（比如 2.2 的 Trusted Types）都会让脚本永久静默，连重试机会都没有。
