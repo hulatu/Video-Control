@@ -330,7 +330,7 @@ try {
     };
   });
   check("严格 CSP：兜底样式生效", csp.fb && csp.pos === "fixed", csp);
-  check("严格 CSP：UI 样式生效", csp.radius === "7px", csp);
+  check("严格 CSP：UI 样式生效", csp.radius === "8px", csp);
 
   /* 10. Trusted Types：初始化 + 兜底 */
   await open("trusted-types.html");
