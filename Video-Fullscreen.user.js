@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         视频快捷键控制台
 // @namespace    https://github.com/hulatu/Video-Fullscreen
-// @version      2.9.0
+// @version      2.9.1
 // @description  按 Esc 一键网页全屏（优先触发 B站 / YouTube / 斗鱼 / 虎牙 / 腾讯视频 / 爱奇艺 / Twitch / 西瓜视频 的原生按钮，其他站点再按 aria / title 里的「网页全屏 / 影院模式」找按钮，最后才走 CSS 兜底），按 F2 无边框画中画；鼠标移到视频上会在右上角浮出按钮，可调播放速度并固定速度；支持 YouTube 风格播放快捷键（空格/K、J/L、方向键、M、0-9、,/.、Shift+,/. 调速）
 // @author       hulatu
 // @homepageURL  https://github.com/hulatu/Video-Fullscreen
@@ -392,8 +392,14 @@
      只在页面有「像样的视频」时接管；输入框、组字、弹层菜单、Ctrl/⌘/Alt 组合键放行 */
   const INTERACTIVE_SEL = 'button, a[href], summary, input, select, textarea, [role="button"], [role="link"], [role="menuitem"], [role="checkbox"], [role="radio"], [role="switch"], [role="option"], [role="tab"], [contenteditable=""], [contenteditable="true"]';
 
-  function isInteractive(el) {
-    return !!el && typeof el.closest === 'function' && !!el.closest(INTERACTIVE_SEL);
+  function isInteractive(el, video) {
+    if (!el || typeof el.closest !== 'function') return false;
+    const hit = el.closest(INTERACTIVE_SEL);
+    if (!hit) return false;
+    // 播放器外壳常标成 role="button" 来接点击（YouTube Shorts 的 #player-container 就是），
+    // 它包着正在播放的视频，不是普通控件：空格仍该控制播放
+    if (video && hit.contains(video)) return false;
+    return true;
   }
 
   function togglePlay(video) {
@@ -488,7 +494,7 @@
 
     if (lower === ' ' || code === 'Space' || lower === 'k') {
       // 焦点在按钮 / 链接 / 复选框上时，空格应该激活那个控件，不该抢来播放
-      if ((lower === ' ' || code === 'Space') && isInteractive(deepActive())) return false;
+      if ((lower === ' ' || code === 'Space') && isInteractive(deepActive(), video)) return false;
       togglePlay(video);
       return true;
     }

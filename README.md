@@ -4,7 +4,7 @@
 
 **一个 Tampermonkey 用户脚本：按 `Esc` 让视频铺满窗口，按 `F2` 塞进画中画，还能调速度、固定速度，以及一整套 YouTube 风格播放快捷键。**
 
-[![version](https://img.shields.io/badge/version-2.9.0-1b1917?style=flat-square)](Video-Fullscreen.user.js)
+[![version](https://img.shields.io/badge/version-2.9.1-1b1917?style=flat-square)](Video-Fullscreen.user.js)
 [![userscript](https://img.shields.io/static/v1?label=%E7%B1%BB%E5%9E%8B&message=UserScript&color=2f7d5d&style=flat-square)](https://www.tampermonkey.net/)
 [![scope](https://img.shields.io/static/v1?label=%E9%80%82%E7%94%A8&message=%E4%BB%BB%E6%84%8F%E7%AB%99%E7%82%B9&color=4c6ef5&style=flat-square)](#-先找官方按钮没有再自己动手)
 [![license](https://img.shields.io/static/v1?label=%E8%AE%B8%E5%8F%AF&message=MIT&color=1b1917&style=flat-square)](LICENSE)
@@ -131,7 +131,7 @@
 
 - 输入框 / 可编辑区域里、输入法组字时、带 `Ctrl` / `⌘` / `Alt` 的组合键 → 原样放行
 - 页面上开着弹窗 / 菜单 / 展开的对话框 → 原样放行
-- 焦点在按钮、链接、复选框等控件上时，空格留给控件自己激活
+- 焦点在按钮、链接、复选框等控件上时，空格留给控件自己激活（播放器外壳如 YouTube Shorts 的 `role="button"` 容器包着视频时不算，空格仍控制播放）
 - 页面上没有够大的视频 → 一个键都不拦
 - 长按只算一次，自动重复会被吞掉，不会连跳十几次
 
@@ -459,6 +459,16 @@ const CFG = {
 | 代码 | 约 67KB | 约 62KB，精简重复注释与冗余逻辑，功能不变 |
 | 脚本名 | 视频网页全屏 / 画中画 | 视频快捷键控制台 |
 | 测试 | 62 个断言 | 62 个（CSP 圆角断言随新样式更新） |
+
+</details>
+
+<details>
+<summary><b>🔧 2.9.1 相对 2.9 改了什么</b></summary>
+
+| 项 | 2.9 | 2.9.1 |
+| --- | --- | --- |
+| YouTube Shorts 空格 | 播放器外壳 `#player-container[role="button"]` 包着视频，被当成普通按钮放行，空格失效 | 包着视频的交互容器不再算普通控件，空格恢复播放 / 暂停；真正的按钮仍放行 |
+| 测试 | 62 个断言 | 64 个（新增 2 个空格放行断言） |
 
 </details>
 

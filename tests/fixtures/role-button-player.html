@@ -1,0 +1,12 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>role button player</title>
+<body>
+  <!-- 仿 YouTube Shorts：播放器外壳标 role="button" 来接点击，焦点落在里面的播放器层 -->
+  <div id="player-container" role="button" tabindex="0" style="width:900px;height:506px">
+    <div id="shorts-player" tabindex="-1" style="width:900px;height:506px">
+      <video src="test.mp4" width="900" height="506" muted loop preload="auto" style="display:block"></video>
+    </div>
+  </div>
+  <button id="real-btn" style="display:block;margin-top:8px">普通按钮</button>
+</body>

@@ -695,6 +695,35 @@ try {
   check("快捷键：输入框 / Ctrl+K / 按钮上的空格都不拦",
     !guards.inInput && !guards.ctrlK && !guards.spaceOnBtn && guards.paused, guards);
 
+  // 播放器外壳是 role="button"（YouTube Shorts）：焦点在里面时空格仍控制播放
+  await open("role-button-player.html");
+  await page.evaluate(() => new Promise((res) => {
+    const v = document.querySelector("video");
+    v.pause();
+    if (v.readyState >= 1) return res();
+    v.addEventListener("loadedmetadata", res, { once: true });
+    setTimeout(res, 2000);
+  }));
+  const shortsFocus = await page.evaluate(() => {
+    document.getElementById("shorts-player").focus();
+    return document.activeElement && document.activeElement.id;
+  });
+  const shortsSpace = await key({ key: " ", code: "Space" }, 400);
+  const shortsAfter = await page.evaluate(() => ({
+    paused: document.querySelector("video").paused,
+    toast: document.getElementById("mvfs-toast")?.shadowRoot?.querySelector(".t")?.textContent
+  }));
+  check("快捷键 空格：播放器外壳 role=button 时不放行",
+    shortsFocus === "shorts-player" && shortsSpace && !shortsAfter.paused && shortsAfter.toast === "播放",
+    { shortsFocus, shortsSpace, ...shortsAfter });
+
+  const realBtnSpace = await page.evaluate(() => {
+    const btn = document.getElementById("real-btn");
+    btn.focus();
+    return !window.dispatchEvent(new KeyboardEvent("keydown", { key: " ", code: "Space", bubbles: true, cancelable: true }));
+  });
+  check("快捷键 空格：真正的按钮仍不拦", !realBtnSpace, realBtnSpace);
+
   // 没有视频的页面：快捷键原样放行
   await open("no-video.html");
   const noVideoKey = await key({ key: "k", code: "KeyK" });
